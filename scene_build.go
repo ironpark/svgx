@@ -287,19 +287,9 @@ func (sc *scene) hasReachableSceneOnlyFeatures(sawUnresolvedUse bool) bool {
 					}
 				}
 			}
-			for _, cid := range e.children {
-				if inspect(cid) {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(e.children, inspect)
 		}
-		for _, cid := range def.children {
-			if inspect(cid) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(def.children, inspect)
 	}
 
 	visited := make([]bool, len(sc.elems))

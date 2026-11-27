@@ -719,7 +719,7 @@ func TestTranslucentColors(t *testing.T) {
 // ApplyOpacity gives back an 8-bit color as it was, whatever its alpha,
 // takes a 16-bit one's high byte, and scales the alpha.
 func TestApplyOpacity(t *testing.T) {
-	for c := 0; c < 0x100; c++ {
+	for c := range 0x100 {
 		for a := 1; a < 0x100; a++ {
 			in := color.NRGBA{uint8(c), uint8(255 - c), uint8(c / 3), uint8(a)}
 			if got := ApplyOpacity(in, 1); got != in {

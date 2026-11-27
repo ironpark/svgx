@@ -705,10 +705,7 @@ func (u *UnionRasterizer) flattenQuad(a, b, c fixed.Point26_6) {
 	prev := a
 	if devsq >= 0.333 {
 		const tol = 3
-		n := 1 + int(math.Sqrt(math.Sqrt(tol*float64(devsq))))
-		if n > maxUnionCurveSubdiv {
-			n = maxUnionCurveSubdiv
-		}
+		n := min(1+int(math.Sqrt(math.Sqrt(tol*float64(devsq)))), maxUnionCurveSubdiv)
 		t, nInv := float32(0), 1/float32(n)
 		for i := 0; i < n-1; i++ {
 			t += nInv
@@ -749,10 +746,7 @@ func (u *UnionRasterizer) flattenCubic(a, b, c, d fixed.Point26_6) {
 	prev := a
 	if devsq >= 0.333 {
 		const tol = 3
-		n := 1 + int(math.Sqrt(math.Sqrt(tol*float64(devsq))))
-		if n > maxUnionCurveSubdiv {
-			n = maxUnionCurveSubdiv
-		}
+		n := min(1+int(math.Sqrt(math.Sqrt(tol*float64(devsq)))), maxUnionCurveSubdiv)
 		t, nInv := float32(0), 1/float32(n)
 		for i := 0; i < n-1; i++ {
 			t += nInv
@@ -846,7 +840,7 @@ func (u *UnionRasterizer) Rasterize(dst *image.Alpha) {
 	}
 
 	u.active = u.active[:0]
-	for row := 0; row < h; row++ {
+	for row := range h {
 		y := win.Min.Y + row
 		yTop := float64(y)
 		yBot := yTop + 1.0
@@ -1281,7 +1275,7 @@ func (u *UnionRasterizer) fallbackInterval(win image.Rectangle, active []int32, 
 	shapes := u.shapes
 	rowCells := u.rowCells
 
-	for s := 0; s < fallbackSubScanlines; s++ {
+	for s := range fallbackSubScanlines {
 		ys := ta + float64((float64(s)+0.5)*h)
 		insideCount := 0
 		touched := u.touched[:0]

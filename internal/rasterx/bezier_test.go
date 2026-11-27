@@ -131,7 +131,7 @@ func TestBezierCube(t *testing.T) {
 		coords = append(coords, float32(rnd.Intn(100)))
 	}
 	epsilon := 1e-4 // allowed range for round off error
-	for i := 0; i < tests; i++ {
+	for i := range tests {
 		var r1x, r1y, r2x, r2y []float32
 		set := coords[i*8 : (i+1)*8]
 		CubeLerpTo(set[0], set[1], set[2], set[3], set[4], set[5], set[6], set[7],
@@ -172,7 +172,7 @@ func TestBezierQuad(t *testing.T) {
 		coords = append(coords, float32(rnd.Intn(100)))
 	}
 	epsilon := 1e-4 // allowed range for round off error
-	for i := 0; i < tests; i++ {
+	for i := range tests {
 		var r1x, r1y, r2x, r2y []float32
 		set := coords[i*6 : (i+1)*6]
 		QuadLerpTo(set[0], set[1], set[2], set[3], set[4], set[5],

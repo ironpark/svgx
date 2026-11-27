@@ -1635,10 +1635,7 @@ func identityTransformFor(fn TransformFn) TransformFn {
 }
 
 func transformListsMatch(a, b []TransformFn) bool {
-	minLen := len(a)
-	if len(b) < minLen {
-		minLen = len(b)
-	}
+	minLen := min(len(b), len(a))
 	for i := range minLen {
 		if a[i].Op != b[i].Op || a[i].Op == TfMatrix {
 			return false
@@ -1663,10 +1660,7 @@ func interpolateTransforms(a, b Value, t float64, ctx *EvalCtx) Value {
 		return Value{Kind: ValTransformList}
 	}
 	if transformListsMatch(a.Xf, b.Xf) {
-		maxLen := len(a.Xf)
-		if len(b.Xf) > maxLen {
-			maxLen = len(b.Xf)
-		}
+		maxLen := max(len(b.Xf), len(a.Xf))
 		out := make([]TransformFn, maxLen)
 		ref := evalRefBox(ctx)
 		for i := range maxLen {

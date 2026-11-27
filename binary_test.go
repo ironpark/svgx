@@ -457,9 +457,7 @@ func TestBinaryV3ConcurrentDrawSafe(t *testing.T) {
 	})
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 10 {
 				got := drawOpts(&back, bounds, svgx.Matrix{}, &svgx.DrawOptions{
 					Time:         500 * time.Millisecond,
@@ -473,7 +471,7 @@ func TestBinaryV3ConcurrentDrawSafe(t *testing.T) {
 					_, _ = n.LocalBounds()
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -505,7 +503,7 @@ func TestUnmarshalBinaryRefusesWhatIsNotAForm(t *testing.T) {
 				t.Fatalf("version = %d, want %d", data[0], tc.want)
 			}
 			var d svgx.Document
-			for n := 0; n < len(data); n++ {
+			for n := range data {
 				if err := d.UnmarshalBinary(data[:n]); err == nil {
 					t.Fatalf("the first %d of %d bytes read as a document", n, len(data))
 				}

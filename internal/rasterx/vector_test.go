@@ -34,7 +34,7 @@ func TestScannerDrawsAsVector(t *testing.T) {
 	sizes := []image.Point{{1, 1}, {3, 5}, {64, 48}, {512, 160}, {120, 512}, {513, 40}, {37, 513}, {700, 90}}
 	worst := 0
 	for _, size := range sizes {
-		for n := 0; n < 24; n++ {
+		for n := range 24 {
 			pts := closed(randomPath(rnd, size, n%8))
 			paints := []Paint{
 				ColorPaint(color.NRGBA{uint8(rnd.Intn(256)), uint8(rnd.Intn(256)), uint8(rnd.Intn(256)), uint8(rnd.Intn(256))}),
@@ -223,12 +223,12 @@ func randomPath(rnd *rand.Rand, size image.Point, kind int) []pathPoint {
 		add(pts[0].x, pts[0].y, false)
 	case 4: // open: lines never closed, and a line before any move
 		add(rnd.Float32()*w, rnd.Float32()*h, false)
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			add(rnd.Float32()*w, rnd.Float32()*h, rnd.Intn(3) == 0)
 		}
 	case 5: // many thin shallow slivers stacked, from left of the target into it
 		x1 := rnd.Float32() * w
-		for i := 0; i < 30; i++ {
+		for range 30 {
 			y := rnd.Float32() * h
 			add(-3, y, true)
 			add(x1, y+rnd.Float32()*2, false)

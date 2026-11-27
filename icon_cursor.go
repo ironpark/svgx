@@ -209,8 +209,8 @@ func (c *iconCursor) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.M
 }
 
 func (c *iconCursor) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.Matrix2D, error) {
-	ts := strings.Split(v, ")")
-	for _, t := range ts {
+	ts := strings.SplitSeq(v, ")")
+	for t := range ts {
 		t = strings.TrimSpace(t)
 		if len(t) == 0 {
 			continue
@@ -509,7 +509,7 @@ func (c *iconCursor) adaptClasses(pathStyle *pathStyle, className string) error 
 	if className == "" || len(c.icon.classes) == 0 {
 		return nil
 	}
-	for _, cls := range strings.Fields(className) {
+	for cls := range strings.FieldsSeq(className) {
 		for _, d := range c.icon.classes[cls] {
 			if err := c.readStyleAttr(pathStyle, strings.ToLower(d.Name), d.Value); err != nil {
 				return err

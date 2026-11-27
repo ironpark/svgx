@@ -192,10 +192,7 @@ func (e easing) evalSteps(t float64) float64 {
 	jumps := n
 	switch e.stepPos {
 	case stepJumpNone:
-		jumps = n - 1
-		if jumps < 1 {
-			jumps = 1
-		}
+		jumps = max(n-1, 1)
 	case stepJumpBoth:
 		jumps = n + 1
 	}

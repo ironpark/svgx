@@ -7,6 +7,7 @@ import (
 	"container/heap"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -724,10 +725,10 @@ func (tm *trackTiming) latestIntervalAt(t float64) (timeInterval, bool) {
 					continue
 				}
 				base := tm.periodStart + c*tm.periodDur
-				for j := len(tm.periodPattern) - 1; j >= 0; j-- {
+				for _, v := range slices.Backward(tm.periodPattern) {
 					iv := timeInterval{
-						begin: base + tm.periodPattern[j].begin,
-						end:   base + tm.periodPattern[j].end,
+						begin: base + v.begin,
+						end:   base + v.end,
 					}
 					if iv.begin <= t+1e-12 {
 						return iv, true
