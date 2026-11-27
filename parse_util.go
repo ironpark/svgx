@@ -100,3 +100,16 @@ func localizeGradIfStopClrNil(g *rasterx.Gradient, defaultColor paint) *rasterx.
 	}
 	return &grad
 }
+
+// urlID is the id a url(#id) names, "" for none.
+func urlID(v string) string {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "url(") || !strings.HasSuffix(v, ")") {
+		return ""
+	}
+	id, ok := strings.CutPrefix(strings.Trim(strings.TrimSpace(v[4:len(v)-1]), `'"`), "#")
+	if !ok {
+		return ""
+	}
+	return id
+}

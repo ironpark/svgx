@@ -17,16 +17,12 @@ type pathStyle struct {
 	dash                              []float64
 	useNonZeroWinding                 bool
 	nonZeroClip                       bool // clip-rule: nonzero, for a clipPath's shapes
-	displayNone                       bool // element or ancestor has display:none
 	fillerColor, linerColor           paint
 	lineGap                           rasterx.GapFunc
 	leadLineCap                       rasterx.CapFunc // This is used if different than lineCap
 	lineCap                           rasterx.CapFunc
 	lineJoin                          rasterx.JoinMode
 	m                                 rasterx.Matrix2D // current transform
-	// clip is the clip or mask the shapes are drawn through, inherited by
-	// a group's; nil for none. See clip.go.
-	clip *clipUse
 	// markers are the ids of the markers at a shape's start, its inner
 	// vertices and its end; see marker.go.
 	markers [3]string

@@ -5,7 +5,6 @@ package svgx
 
 import (
 	"encoding/xml"
-	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -23,44 +22,6 @@ import (
 
 // markerShapes are the elements markers may be put on.
 var markerShapes = map[string]bool{"path": true, "line": true, "polyline": true, "polygon": true}
-
-// addMarkers draws, after the shape tag drew as p in style, the markers
-// the style names.
-func (c *parser) addMarkers(tag string, p rasterx.Path, style pathStyle) error {
-	if style.markers == [3]string{} || !markerShapes[tag] {
-		return nil
-	}
-	vs := vertices(p)
-	for i, v := range vs {
-		which, first := 1, false
-		switch i {
-		case 0:
-			which, first = 0, true
-		case len(vs) - 1:
-			which = 2
-		}
-		def := c.doc.markers[style.markers[which]]
-		if def == nil {
-			continue
-		}
-		start := len(c.doc.paths)
-		if _, err := c.expandCaptured(def, markerAt(def, v, first, style), true); err != nil {
-			if errors.Is(err, ErrExpansionLimit) || errors.Is(err, ErrNestingDepth) {
-				return err
-			}
-			if errors.Is(err, errUnresolvedUse) {
-				c.sawUnresolvedUse = true
-			}
-			return nil
-		}
-		if style.clip != nil {
-			for j := start; j < len(c.doc.paths); j++ {
-				c.doc.paths[j].clip = chainClip(c.doc.paths[j].clip, style.clip)
-			}
-		}
-	}
-	return nil
-}
 
 type markerOrientKind uint8
 
@@ -168,12 +129,6 @@ func (pm *parsedMarker) place(shapeWorld rasterx.Matrix2D, v vertex, first bool,
 		angle = pm.angleRad
 	}
 	return shapeWorld.Translate(v.x, v.y).Rotate(angle).Scale(sx, sy).Translate(-pm.refX, -pm.refY)
-}
-
-// markerAt is where def's shapes go for the vertex v of a shape drawn in
-// style: the shape's user space, moved to v, turned, and scaled.
-func markerAt(def *captured, v vertex, first bool, style pathStyle) rasterx.Matrix2D {
-	return def.marker.place(style.m, v, first, style.lineWidth)
 }
 
 // vertex is where a marker goes, and the way the shape runs there, in

@@ -87,6 +87,22 @@ func TestScaleWithOneArgument(t *testing.T) {
 	}
 }
 
+// staticShapes is the number of shapes d draws when nothing changes it.
+func staticShapes(t *testing.T, d *Document) int {
+	t.Helper()
+	fr, err := d.staticFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for i := range fr.items {
+		if fr.items[i].kind == itemShape {
+			n++
+		}
+	}
+	return n
+}
+
 // Issue #3659
 func TestReadIconStreamCyclicUse(t *testing.T) {
 	testCases := []struct {
@@ -114,8 +130,8 @@ func TestReadIconStreamCyclicUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := len(icon.paths), 0; got != want {
-				t.Errorf("len(icon.paths): got: %d, want: %d", got, want)
+			if got, want := staticShapes(t, icon), 0; got != want {
+				t.Errorf("shapes drawn: got: %d, want: %d", got, want)
 			}
 		})
 	}
@@ -150,8 +166,8 @@ func TestReadIconStreamUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(icon.paths), 2; got != want {
-		t.Errorf("len(icon.paths): got: %d, want: %d", got, want)
+	if got, want := staticShapes(t, icon), 2; got != want {
+		t.Errorf("shapes drawn: got: %d, want: %d", got, want)
 	}
 }
 

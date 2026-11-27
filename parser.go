@@ -6,54 +6,127 @@ package svgx
 
 import (
 	"encoding/xml"
-	"errors"
 	"math"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
+	"github.com/ironpark/svgx/internal/svganim"
 )
 
-// defFrame tracks an element with an id being recorded inside <defs>.
-type defFrame struct {
-	id    string
-	depth int
-	defs  []definition
-}
-
-// parser is used while parsing SVG files.
+// parser holds what reading a document's XML needs beside the scene builder:
+// the gradients and the viewBox, which it reads itself, and the checking of
+// style values, which Parse refuses a document for.
 type parser struct {
-	pathParser
-	doc                         *Document
-	styleStack                  []pathStyle
-	grad                        *rasterx.Gradient
-	inGrad, inDefs, inDefsStyle bool
-	defStack                    []defFrame
-	defsDepth                   int
-	depth                       int
-	legacyAbandoned             bool
-	sawUnresolvedUse            bool
-	useExpansions               int
-	useStack                    []string
-	clipStack                   []*captured
-	compiledClips               map[compiledClipKey][]svgPath
-	compiledClipUses            map[compiledClipUseKey]*clipUse
-	capture                     *captured // the clip, mask or marker being read
-	captureDepth                int
+	pathParser // its points are the numbers of the transform being read
+	doc        *Document
+	grad       *rasterx.Gradient // the gradient being read, for its stops
+	inGrad     bool
+	inStyle    bool // inside a <style> element, whose text is a stylesheet
+	depth      int
+	// classes are the declarations of the stylesheets read so far, by class,
+	// which an element naming the class is checked against.
+	classes map[string][]svganim.Decl
+	// paints are the fill and stroke values that name a paint server not yet
+	// read, checked once the whole document has been.
+	paints []string
 }
 
-// readGradURL reads an SVG format gradient url
-// Since the context of the gradient can affect the colors
-// the current fill or line color is passed in and used in
-// the case of a nil stopClor value
-func (c *parser) readGradURL(v string, defaultColor paint) (grad *rasterx.Gradient, ok bool) {
-	if id := urlID(v); id != "" {
-		var g *rasterx.Gradient
-		g, ok = c.doc.grads[id]
-		if ok {
-			grad = localizeGradIfStopClrNil(g, defaultColor)
+// checkStyle reports the first value among an element's presentation
+// attributes, the declarations of its classes and its style attribute that
+// cannot be read. Parse fails on it, wherever the element is: drawn, kept in
+// defs, or part of a clip, mask or marker.
+func (c *parser) checkStyle(attrs []xml.Attr) error {
+	var styleAttr, className string
+	for _, attr := range attrs {
+		k := strings.ToLower(attr.Name.Local)
+		switch k {
+		case "style":
+			styleAttr = attr.Value
+		case "class":
+			className = attr.Value
+		case "d", "points", "id", "viewbox", "x", "y", "width", "height",
+			"cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "href", "offset":
+			// Geometry and structure, not style.
+		default:
+			if err := c.checkStyleValue(k, strings.TrimSpace(attr.Value)); err != nil {
+				return err
+			}
 		}
 	}
-	return
+	if className != "" && len(c.classes) > 0 {
+		for cls := range strings.FieldsSeq(className) {
+			for _, d := range c.classes[cls] {
+				if err := c.checkStyleValue(strings.ToLower(d.Name), d.Value); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if styleAttr != "" {
+		for _, d := range parseInlineDecls(styleAttr) {
+			if err := c.checkStyleValue(strings.ToLower(strings.TrimSpace(d.Name)), strings.TrimSpace(d.Value)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkStyleValue reports whether the value v of the style property k can be
+// read. A property it does not know is none of its business.
+func (c *parser) checkStyleValue(k, v string) error {
+	switch k {
+	case "fill", "stroke":
+		if strings.EqualFold(v, "currentcolor") || strings.EqualFold(v, "inherit") {
+			return nil
+		}
+		if id := urlID(v); id != "" {
+			// The paint server may be further down the document.
+			if _, ok := c.doc.grads[id]; !ok {
+				c.paints = append(c.paints, v)
+			}
+			return nil
+		}
+		_, err := parseColorFlexible(v)
+		return err
+	case "stroke-miterlimit", "stroke-width", "stroke-dashoffset":
+		_, err := parseFloat(v, 64)
+		return err
+	case "stroke-dasharray":
+		if v == "none" {
+			return nil
+		}
+		for _, d := range splitOnCommaOrSpace(v) {
+			if _, err := parseFloat(strings.TrimSpace(d), 64); err != nil {
+				return err
+			}
+		}
+	case "opacity", "stroke-opacity", "fill-opacity":
+		_, err := parseOpacityVal(v)
+		return err
+	case "transform":
+		if _, err := c.parseTransformFrom(rasterx.Identity, v); err != nil {
+			// The CSS syntax: units, percentages, none.
+			if _, err2 := parseTransformCSSRef(v, c.doc.viewBox.W, c.doc.viewBox.H); err2 != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkPaints reports the first fill or stroke that names a paint server the
+// document does not have, and has no color to fall back on.
+func (c *parser) checkPaints() error {
+	for _, v := range c.paints {
+		if _, ok := c.doc.grads[urlID(v)]; ok {
+			continue
+		}
+		if _, err := parseColorFlexible(v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readGradAttr reads an SVG gradient attribute
@@ -79,74 +152,6 @@ func (c *parser) readGradAttr(attr xml.Attr) (err error) {
 		}
 	}
 	return
-}
-
-// pushStyle parses the style element, and push it on the style stack. Only color and opacity are supported
-// for fill. Note that this parses both the contents of a style attribute plus
-// direct fill and opacity attributes.
-func (c *parser) pushStyle(attrs []xml.Attr) error {
-	// Make a copy of the top style
-	parentStyle := c.styleStack[len(c.styleStack)-1]
-	prevClip := parentStyle.clip
-	parentHidden := parentStyle.displayNone
-	curStyle := parentStyle
-	// Resolve this element's own display property via the cascade first,
-	// then combine with the inherited hidden state below.
-	curStyle.displayNone = false
-
-	var styleAttr string
-	var className string
-	// Apply in CSS/SVG cascade order: presentation attributes < CSS classes < inline style.
-	for _, attr := range attrs {
-		k := strings.ToLower(attr.Name.Local)
-		switch k {
-		case "style":
-			styleAttr = attr.Value
-		case "class":
-			className = attr.Value
-		case "d", "points", "id", "viewbox", "x", "y", "width", "height",
-			"cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "href", "offset":
-			// Non-style geometry/structural attributes; skip without copying.
-		default:
-			if err := c.readStyleAttr(&curStyle, k, strings.TrimSpace(attr.Value)); err != nil {
-				return err
-			}
-		}
-	}
-	if err := c.adaptClasses(&curStyle, className); err != nil {
-		return err
-	}
-	if styleAttr != "" {
-		var impDecls []xml.Attr
-		for _, d := range parseInlineDecls(styleAttr) {
-			k := strings.ToLower(strings.TrimSpace(d.Name))
-			v := strings.TrimSpace(d.Value)
-			if d.Important {
-				impDecls = append(impDecls, xml.Attr{Name: xml.Name{Local: k}, Value: v})
-				continue
-			}
-			if err := c.readStyleAttr(&curStyle, k, v); err != nil {
-				return err
-			}
-		}
-		for _, d := range impDecls {
-			if err := c.readStyleAttr(&curStyle, d.Name.Local, d.Value); err != nil {
-				return err
-			}
-		}
-	}
-	curStyle.displayNone = parentHidden || curStyle.displayNone
-	// Any clip or mask named here is placed in the element's user space, its
-	// own transform read with the rest of its style.
-	if curStyle.clip != prevClip && !curStyle.displayNone {
-		compiled, err := c.compileClipChain(curStyle.clip, prevClip, curStyle.m)
-		if err != nil {
-			return err
-		}
-		curStyle.clip = compiled
-	}
-	c.styleStack = append(c.styleStack, curStyle) // Push style onto stack
-	return nil
 }
 
 func (c *parser) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.Matrix2D, error) {
@@ -229,298 +234,4 @@ func (c *parser) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.Matr
 		}
 	}
 	return m1, nil
-}
-
-func (c *parser) readStyleAttr(curStyle *pathStyle, k, v string) error {
-	switch k {
-	case "fill":
-		if strings.EqualFold(v, "currentcolor") {
-			curStyle.fillerColor = paint{current: true}
-			c.doc.usesCurrentColor = true
-			return nil
-		}
-		if strings.EqualFold(v, "inherit") {
-			return nil
-		}
-		gradient, ok := c.readGradURL(v, curStyle.fillerColor)
-		if ok {
-			curStyle.fillerColor = paint{grad: gradient, gradID: urlID(v)}
-			break
-		}
-		col, err := parseColorFlexible(v)
-		if err != nil {
-			return err
-		}
-		if col != nil {
-			curStyle.fillerColor = paint{color: toNRGBA(col)}
-		} else {
-			curStyle.fillerColor = paint{}
-		}
-		return nil
-	case "stroke":
-		if strings.EqualFold(v, "currentcolor") {
-			curStyle.linerColor = paint{current: true}
-			c.doc.usesCurrentColor = true
-			return nil
-		}
-		if strings.EqualFold(v, "inherit") {
-			return nil
-		}
-		gradient, ok := c.readGradURL(v, curStyle.linerColor)
-		if ok {
-			curStyle.linerColor = paint{grad: gradient, gradID: urlID(v)}
-			break
-		}
-		col, errc := parseColorFlexible(v)
-		if errc != nil {
-			return errc
-		}
-		if col != nil {
-			curStyle.linerColor = paint{color: toNRGBA(col)}
-		} else {
-			curStyle.linerColor = paint{}
-		}
-	case "color":
-		lv := strings.ToLower(v)
-		if lv != "inherit" && lv != "currentcolor" {
-			if col, err := parseColorFlexible(v); err == nil && col != nil {
-				curStyle.color = col
-			}
-		}
-	case "fill-rule", "clip-rule":
-		var nonZero bool
-		switch v {
-		case "nonzero":
-			nonZero = true
-		case "evenodd":
-		default: // inherit, or what is not a rule
-			return nil
-		}
-		if k == "fill-rule" {
-			curStyle.useNonZeroWinding = nonZero
-		} else {
-			curStyle.nonZeroClip = nonZero
-		}
-	case "stroke-linegap":
-		switch v {
-		case "flat":
-			curStyle.lineGap = rasterx.FlatGap
-		case "round":
-			curStyle.lineGap = rasterx.RoundGap
-		case "cubic":
-			curStyle.lineGap = rasterx.CubicGap
-		case "quadratic":
-			curStyle.lineGap = rasterx.QuadraticGap
-		}
-	case "stroke-leadlinecap":
-		switch v {
-		case "butt":
-			curStyle.leadLineCap = rasterx.ButtCap
-		case "round":
-			curStyle.leadLineCap = rasterx.RoundCap
-		case "square":
-			curStyle.leadLineCap = rasterx.SquareCap
-		case "cubic":
-			curStyle.leadLineCap = rasterx.CubicCap
-		case "quadratic":
-			curStyle.leadLineCap = rasterx.QuadraticCap
-		}
-	case "stroke-linecap":
-		switch v {
-		case "butt":
-			curStyle.lineCap = rasterx.ButtCap
-		case "round":
-			curStyle.lineCap = rasterx.RoundCap
-		case "square":
-			curStyle.lineCap = rasterx.SquareCap
-		case "cubic":
-			curStyle.lineCap = rasterx.CubicCap
-		case "quadratic":
-			curStyle.lineCap = rasterx.QuadraticCap
-		}
-	case "stroke-linejoin":
-		switch v {
-		case "miter":
-			curStyle.lineJoin = rasterx.Miter
-		case "miter-clip":
-			curStyle.lineJoin = rasterx.MiterClip
-		case "arc-clip":
-			curStyle.lineJoin = rasterx.ArcClip
-		case "round":
-			curStyle.lineJoin = rasterx.Round
-		case "arc":
-			curStyle.lineJoin = rasterx.Arc
-		case "bevel":
-			curStyle.lineJoin = rasterx.Bevel
-		}
-	case "stroke-miterlimit":
-		mLimit, err := parseFloat(v, 64)
-		if err != nil {
-			return err
-		}
-		curStyle.miterLimit = mLimit
-	case "stroke-width":
-		width, err := parseFloat(v, 64)
-		if err != nil {
-			return err
-		}
-		curStyle.lineWidth = width
-	case "stroke-dashoffset":
-		dashOffset, err := parseFloat(v, 64)
-		if err != nil {
-			return err
-		}
-		curStyle.dashOffset = dashOffset
-	case "stroke-dasharray":
-		if v == "none" {
-			curStyle.dash = nil
-			break
-		}
-		dashes := splitOnCommaOrSpace(v)
-		dList := make([]float64, len(dashes))
-		for i, dstr := range dashes {
-			d, err := parseFloat(strings.TrimSpace(dstr), 64)
-			if err != nil {
-				return err
-			}
-			dList[i] = d
-		}
-		curStyle.dash = dList
-	case "opacity", "stroke-opacity", "fill-opacity":
-		op, err := parseOpacityVal(v)
-		if err != nil {
-			return err
-		}
-		if k != "stroke-opacity" {
-			curStyle.fillOpacity *= op
-		}
-		if k != "fill-opacity" {
-			curStyle.lineOpacity *= op
-		}
-	case "transform":
-		m, err := c.parseTransformFrom(curStyle.m, v)
-		if err != nil {
-			// Fallback to CSS transform parser (supports deg/rad/grad/turn/px/%/3d/none).
-			if lm, err2 := parseTransformCSSRef(v, c.doc.viewBox.W, c.doc.viewBox.H); err2 == nil {
-				curStyle.m = curStyle.m.Mult(lm)
-				return nil
-			}
-			return err
-		}
-		curStyle.m = m
-	case "clip-path", "mask":
-		if def := c.doc.clips[urlID(v)]; def != nil && def.mask == (k == "mask") {
-			curStyle.clip = &clipUse{def: def, parent: curStyle.clip}
-		}
-	case "display":
-		curStyle.displayNone = strings.EqualFold(v, "none")
-	case "marker-start":
-		curStyle.markers[0] = urlID(v)
-	case "marker-mid":
-		curStyle.markers[1] = urlID(v)
-	case "marker-end":
-		curStyle.markers[2] = urlID(v)
-	case "marker":
-		id := urlID(v)
-		curStyle.markers = [3]string{id, id, id}
-	}
-	return nil
-}
-
-func (c *parser) readStartElement(se xml.StartElement) error {
-	if c.capturing(se) {
-		return nil
-	}
-	if se.Name.Local == "style" {
-		c.inDefsStyle = true
-		return nil
-	}
-	var skipDef bool
-	if isGradient(se.Name.Local) || c.inGrad {
-		skipDef = true
-	}
-	if c.inDefs && !skipDef {
-		var ID string
-		for _, attr := range se.Attr {
-			if attr.Name.Local == "id" {
-				ID = attr.Value
-			}
-		}
-		d := definition{
-			id:    ID,
-			tag:   se.Name.Local,
-			attrs: se.Attr,
-		}
-		for i := range c.defStack {
-			c.defStack[i].defs = append(c.defStack[i].defs, d)
-		}
-		if ID != "" {
-			c.defStack = append(c.defStack, defFrame{
-				id:    ID,
-				depth: c.defsDepth,
-				defs:  []definition{d},
-			})
-		}
-		c.defsDepth++
-		return nil
-	}
-	df, ok := drawFuncs[se.Name.Local]
-	if !ok {
-		return errors.New("Cannot process svg element " + se.Name.Local)
-	}
-	if c.styleStack[len(c.styleStack)-1].displayNone && !skipDef && se.Name.Local != "defs" {
-		return nil
-	}
-	// An element that fails to draw is skipped, except resource limits
-	// which must fail Parse rather than truncate silently.
-	if err := df(c, se.Attr); err != nil {
-		if errors.Is(err, ErrExpansionLimit) || errors.Is(err, ErrNestingDepth) {
-			return err
-		}
-	}
-	return c.addPath(se.Name.Local)
-}
-
-// addPath keeps the path the element tag drew, if it drew one, under the
-// style on top of the stack, and the markers the style puts on it.
-func (c *parser) addPath(tag string) error {
-	if len(c.Path) == 0 {
-		return nil
-	}
-	pathCopy := make(rasterx.Path, len(c.Path))
-	copy(pathCopy, c.Path)
-	style := c.styleStack[len(c.styleStack)-1]
-	// If an explicit CSS color was set on this element or an ancestor, resolve
-	// currentColor statically for the legacy path so root CurrentColor doesn't override it.
-	if style.color != nil {
-		if style.fillerColor.current {
-			style.fillerColor = paint{color: toNRGBA(style.color)}
-		}
-		if style.linerColor.current {
-			style.linerColor = paint{color: toNRGBA(style.color)}
-		}
-	}
-	c.doc.paths = append(c.doc.paths, svgPath{style, pathCopy})
-	c.Path = c.Path[:0]
-	return c.addMarkers(tag, pathCopy, style)
-}
-
-func (c *parser) adaptClasses(pathStyle *pathStyle, className string) error {
-	if className == "" || len(c.doc.classes) == 0 {
-		return nil
-	}
-	for cls := range strings.FieldsSeq(className) {
-		for _, d := range c.doc.classes[cls] {
-			if err := c.readStyleAttr(pathStyle, strings.ToLower(d.Name), d.Value); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// definition is used to store XML-tags of SVG source definitions data.
-type definition struct {
-	id, tag string
-	attrs   []xml.Attr
 }

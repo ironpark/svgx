@@ -45,7 +45,7 @@ type geometry struct {
 	points []float64
 	d      string
 	href   string
-	bad    bool // parse error on static geometry (legacy skips)
+	bad    bool // parse error on static geometry: the shape is skipped
 }
 
 func buildRect(dst *rasterx.Path, x, y, w, h, rx, ry float64, setRx, setRy bool) {
@@ -244,7 +244,7 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 					p = append(p, pc.Path...)
 				}
 				if err != nil {
-					// Legacy swallows compilePath errors and keeps whatever partial
+					// A path that stops being readable keeps whatever partial
 					// path was accumulated before the error.
 					return g, p
 				}

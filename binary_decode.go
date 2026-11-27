@@ -494,7 +494,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 		}
 	}
 
-	doc.scene = sb.finish(animBuilder, false)
+	doc.scene = sb.finish(animBuilder)
 	doc.scene.hasStaticSceneOnly = true
 	if err := doc.scene.validateLimits(); err != nil {
 		return nil, err

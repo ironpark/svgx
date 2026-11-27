@@ -95,7 +95,13 @@ if err := restored.UnmarshalBinary(data); err != nil { // reads v1, v2, and v3
 
 ## Unsupported SVG features
 
-`Parse` fails on elements or path commands it cannot draw rather than silently omitting them. Notable unsupported features include:
+`Parse` fails on what it cannot draw rather than silently omitting it:
+
+- an element it does not know, where elements are drawn (one inside `<defs>` or a `<clipPath>`, `<mask>` or `<marker>` is passed over);
+- a style value it cannot read (`fill="notacolor"`, `opacity="abc"`, `transform="bogus(1)"`), on any element it knows, whether that element is drawn or only kept in `<defs>`;
+- a `fill` or `stroke` naming a paint server the document does not have. One defined further down the document is found.
+
+Notable unsupported features include:
 
 - `<filter>`, `<pattern>`, `<image>`, `<symbol>`, `<text>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
 - Gradient templating via `href` / `xlink:href` on `<linearGradient>` / `<radialGradient>`

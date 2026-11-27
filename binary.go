@@ -171,24 +171,45 @@ func makeDictIndex(entries []string) map[string]uint64 {
 	return m
 }
 
-// canUseCompactBinary reports whether s can be losslessly represented in the
-// compact v1 or v2 flat-path binary form.
-func (s *Document) canUseCompactBinary() (byte, bool) {
-	if s.scene != nil {
-		if s.Animated() || s.needsSceneForStatic() {
-			return 0, false
-		}
-		if len(s.scene.idOrder) > 0 || len(s.scene.rawStyles) > 0 || len(s.scene.rawSMIL) > 0 {
-			return 0, false
-		}
-		if len(s.grads) > 0 || len(s.scene.clips) > 0 || len(s.scene.markers) > 0 {
-			return 0, false
-		}
+// flatPaths returns the document as the flat list of styled paths the compact
+// binary form holds, and whether it is one: a static picture of plain shapes,
+// with nothing in it a later draw could name or change.
+func (s *Document) flatPaths() ([]svgPath, bool) {
+	if s.scene == nil {
+		return s.paths, true // read from the compact form, or the zero Document
 	}
+	if s.Animated() || s.needsSceneForStatic() {
+		return nil, false
+	}
+	if len(s.scene.idOrder) > 0 || len(s.scene.rawStyles) > 0 || len(s.scene.rawSMIL) > 0 {
+		return nil, false
+	}
+	if len(s.grads) > 0 || len(s.scene.clips) > 0 || len(s.scene.markers) > 0 {
+		return nil, false
+	}
+	fr, err := s.staticFrame()
+	if err != nil || fr == nil || len(fr.groups) > 0 || len(fr.scopes) > 0 {
+		return nil, false
+	}
+	paths := make([]svgPath, len(fr.items))
+	for i := range fr.items {
+		it := &fr.items[i]
+		if it.kind != itemShape || !it.visible || it.isMarker || it.trim != (trimSpec{}) {
+			return nil, false
+		}
+		paths[i] = svgPath{pathStyle: it.style, path: it.path}
+		paths[i].color = nil // the frame's stand-in for the draw call's color
+	}
+	return paths, true
+}
+
+// compactBinaryVersion reports which compact form holds paths, v1 or v2, if
+// either does.
+func (s *Document) compactBinaryVersion(paths []svgPath) (byte, bool) {
 	version := byte(binaryVersionV1)
-	for i := range s.paths {
-		p := &s.paths[i]
-		if p.clip != nil || p.markers != [3]string{} || p.fillerColor.grad != nil || p.linerColor.grad != nil {
+	for i := range paths {
+		p := &paths[i]
+		if p.markers != [3]string{} || p.fillerColor.grad != nil || p.linerColor.grad != nil {
 			return 0, false
 		}
 		if p.fillerColor.current {
@@ -232,8 +253,10 @@ func (s *Document) AppendBinary(b []byte) ([]byte, error) {
 	if s == nil {
 		s = &Document{}
 	}
-	if version, ok := s.canUseCompactBinary(); ok {
-		return s.appendBinaryCompact(b, version)
+	if paths, ok := s.flatPaths(); ok {
+		if version, ok := s.compactBinaryVersion(paths); ok {
+			return appendBinaryCompact(b, version, s.viewBox, paths)
+		}
 	}
 	if s.scene != nil {
 		return s.appendBinaryV3(b)
@@ -241,14 +264,14 @@ func (s *Document) AppendBinary(b []byte) ([]byte, error) {
 	return nil, ErrNoBinaryForm
 }
 
-func (s *Document) appendBinaryCompact(b []byte, version byte) ([]byte, error) {
+func appendBinaryCompact(b []byte, version byte, viewBox struct{ X, Y, W, H float64 }, paths []svgPath) ([]byte, error) {
 	b = append(b, version)
-	for _, v := range []float64{s.viewBox.X, s.viewBox.Y, s.viewBox.W, s.viewBox.H} {
+	for _, v := range []float64{viewBox.X, viewBox.Y, viewBox.W, viewBox.H} {
 		b = appendFloat(b, v)
 	}
-	b = binary.AppendUvarint(b, uint64(len(s.paths)))
-	for i := range s.paths {
-		p := &s.paths[i]
+	b = binary.AppendUvarint(b, uint64(len(paths)))
+	for i := range paths {
+		p := &paths[i]
 		var flags byte
 		fill, okFill := p.fillerColor.color.(color.NRGBA)
 		line, okLine := p.linerColor.color.(color.NRGBA)
@@ -274,7 +297,7 @@ func (s *Document) appendBinaryCompact(b []byte, version byte) ([]byte, error) {
 		if p.m != rasterx.Identity {
 			flags |= binaryMatrix
 		}
-		if i > 0 && sameStyle(p, &s.paths[i-1]) {
+		if i > 0 && sameStyle(p, &paths[i-1]) {
 			b = append(b, binarySame)
 			b = appendPath(b, p.path)
 			continue

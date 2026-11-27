@@ -17,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
-	"github.com/ironpark/svgx/internal/svganim"
 )
 
 const (
@@ -87,11 +86,7 @@ type Document struct {
 	limits  limits
 	viewBox struct{ X, Y, W, H float64 }
 	grads   map[string]*rasterx.Gradient
-	defs    map[string][]definition
 	paths   []svgPath
-	clips   map[string]*captured // clipPath and mask elements, by id
-	markers map[string]*captured // marker elements, by id
-	classes map[string][]svganim.Decl
 
 	scene               *scene
 	static              *staticCache

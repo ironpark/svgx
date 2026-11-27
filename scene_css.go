@@ -161,7 +161,7 @@ func parseBraceAwareClasses(data string) (map[string][]svganim.Decl, bool) {
 			if sel == "" {
 				continue
 			}
-			// Only match pure single ".class" selectors in the legacy/fallback map.
+			// Only match pure single ".class" selectors in the fallback map.
 			if strings.HasPrefix(sel, ".") && !strings.ContainsAny(sel[1:], " .#>:+~[()") {
 				cls := sel[1:]
 				res[cls] = append(res[cls], decls...)

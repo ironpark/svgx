@@ -14,18 +14,18 @@ import (
 	"github.com/ironpark/svgx/internal/svganim"
 )
 
-// parseDocument reads the Icon from the given io.Reader.
-// This only supports a sub-set of SVG, but
-// is enough to draw many icons. It fails on an element or a path command
-// it does not handle.
+// parseDocument reads an SVG document. The scene builder keeps its elements
+// as they are, for the evaluator to resolve; the parser beside it reads what
+// the scene takes ready made, the gradients and the viewBox, and refuses the
+// document for what it cannot draw: an element it does not know where one is
+// drawn, or a style value it cannot read anywhere.
 func parseDocument(stream io.Reader, lim limits) (*Document, error) {
-	doc := &Document{static: new(staticCache), limits: lim, defs: make(map[string][]definition), grads: make(map[string]*rasterx.Gradient),
-		clips: map[string]*captured{}, markers: map[string]*captured{}}
-	cursor := &parser{styleStack: []pathStyle{defaultStyle}, doc: doc}
+	doc := &Document{static: new(staticCache), limits: lim, grads: make(map[string]*rasterx.Gradient)}
+	p := &parser{doc: doc}
 	sb := newSceneBuilder(doc)
 	animBuilder := svganim.NewBuilder()
 	var smilDepth int
-	var classInfo strings.Builder
+	var cssText strings.Builder
 	decoder := xml.NewDecoder(stream)
 	for {
 		t, err := decoder.Token()
@@ -35,15 +35,14 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 			}
 			return doc, err
 		}
-		// Inspect the type of the XML token
 		switch se := t.(type) {
 		case xml.StartElement:
-			cursor.depth++
-			if cursor.depth > lim.depth {
+			p.depth++
+			if p.depth > lim.depth {
 				return doc, ErrNestingDepth
 			}
-			// B1 fix: intercept SMIL elements BEFORE pushStyle and before defs/capture,
-			// so attributes like fill="freeze" never collide with SVG paint fill.
+			// SMIL elements come first, so that an attribute such as
+			// fill="freeze" is never read as a paint.
 			if smilDepth > 0 {
 				smilDepth++
 				if svganim.IsSMILTag(se.Name.Local) {
@@ -59,142 +58,70 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 				continue
 			}
 
-			// Tee token to scene builder (keeps elements open until EndElement: B2).
 			eid := sb.startElement(se)
-
-			if cursor.legacyAbandoned {
-				// Legacy expansion hit the expansion limit before the full stylesheet
-				// was resolved; keep only document metadata, stylesheets, gradients,
-				// and unsupported-element validation so the scene validator decides.
-				switch se.Name.Local {
-				case "style":
-					cursor.inDefsStyle = true
-				case "linearGradient":
-					if err = linearGradientF(cursor, se.Attr); err != nil {
-						return doc, err
-					}
-				case "radialGradient":
-					if err = radialGradientF(cursor, se.Attr); err != nil {
-						return doc, err
-					}
-				case "stop":
-					if err = stopF(cursor, se.Attr); err != nil {
-						return doc, err
-					}
-				case "svg":
-					if err = svgF(cursor, se.Attr); err != nil {
-						return doc, err
-					}
-				default:
-					if sb.sc.elems[eid].kind == kindRendered {
-						if _, ok := drawFuncs[se.Name.Local]; !ok {
-							return doc, errors.New("Cannot process svg element " + se.Name.Local)
-						}
-					}
-				}
+			tag := se.Name.Local
+			switch {
+			case knownTags[tag], tag == "clipPath", tag == "mask", tag == "marker":
+			case sb.sc.elems[eid].kind == kindRendered:
+				return doc, errors.New("Cannot process svg element " + tag)
+			default:
+				// An element this does not draw, where nothing is drawn: in
+				// defs, say. Neither it nor its style is anything to refuse.
 				continue
 			}
-
-			abandonLegacy := func() {
-				cursor.legacyAbandoned = true
-				doc.paths = nil
-				cursor.Path = cursor.Path[:0]
-				cursor.compiledClips = nil
-				cursor.compiledClipUses = nil
-				cursor.defStack = nil
-			}
-
-			// Inside <defs> or a captured <clipPath>/<mask>/<marker>, elements are stored
-			// for later expansion (which runs pushStyle), so avoid parsing style attributes
-			// prematurely (and keep styleStack balanced for EndElement).
-			if cursor.inDefs || cursor.capture != nil {
-				cursor.styleStack = append(cursor.styleStack, cursor.styleStack[len(cursor.styleStack)-1])
-			} else {
-				err = cursor.pushStyle(se.Attr)
-				if err != nil {
-					if errors.Is(err, ErrExpansionLimit) {
-						abandonLegacy()
-						continue
-					}
-					return doc, err
-				}
-			}
-			err = cursor.readStartElement(se)
-			if err != nil {
-				if errors.Is(err, ErrExpansionLimit) {
-					abandonLegacy()
-					continue
-				}
+			if err := p.checkStyle(se.Attr); err != nil {
 				return doc, err
 			}
+			// What these read wrong, they leave at its default.
+			switch tag {
+			case "svg":
+				_ = svgF(p, se.Attr)
+			case "linearGradient":
+				_ = linearGradientF(p, se.Attr)
+			case "radialGradient":
+				_ = radialGradientF(p, se.Attr)
+			case "stop":
+				_ = stopF(p, se.Attr)
+			case "style":
+				p.inStyle = true
+			}
 		case xml.EndElement:
-			cursor.depth--
+			p.depth--
 			if smilDepth > 0 {
 				smilDepth--
 				continue
 			}
 			sb.endElement(se)
-			if !cursor.legacyAbandoned {
-				// pop style
-				cursor.styleStack = cursor.styleStack[:len(cursor.styleStack)-1]
-				if cursor.endCapture(se) {
+			switch se.Name.Local {
+			case "style":
+				if !p.inStyle {
 					continue
 				}
-			}
-			if se.Name.Local == "style" && cursor.inDefsStyle {
-				cssText := classInfo.String()
-				classInfo.Reset()
-				cursor.inDefsStyle = false
-				animBuilder.Stylesheet(cssText)
-				sb.addStylesheet(cssText)
-				if !cursor.legacyAbandoned {
-					declsByClass, _ := parseBraceAwareClasses(cssText)
-					if len(declsByClass) > 0 {
-						if doc.classes == nil {
-							doc.classes = make(map[string][]svganim.Decl, len(declsByClass))
-						}
-						for cls, decls := range declsByClass {
-							doc.classes[cls] = append(doc.classes[cls], decls...)
-						}
-					}
+				p.inStyle = false
+				text := cssText.String()
+				cssText.Reset()
+				animBuilder.Stylesheet(text)
+				sb.addStylesheet(text)
+				declsByClass, _ := parseBraceAwareClasses(text)
+				if len(declsByClass) > 0 && p.classes == nil {
+					p.classes = make(map[string][]svganim.Decl, len(declsByClass))
 				}
-				continue
-			}
-			if se.Name.Local == "radialGradient" || se.Name.Local == "linearGradient" {
-				cursor.inGrad = false
-				continue
-			}
-			if !cursor.legacyAbandoned && cursor.inDefs && !cursor.inGrad {
-				if se.Name.Local == "defs" && cursor.defsDepth == 0 {
-					cursor.defStack = cursor.defStack[:0]
-					cursor.inDefs = false
-					continue
+				for cls, decls := range declsByClass {
+					p.classes[cls] = append(p.classes[cls], decls...)
 				}
-				if cursor.defsDepth > 0 {
-					cursor.defsDepth--
-					if se.Name.Local == "g" {
-						for i := range cursor.defStack {
-							cursor.defStack[i].defs = append(cursor.defStack[i].defs, definition{tag: "endg"})
-						}
-					}
-					for len(cursor.defStack) > 0 && cursor.defStack[len(cursor.defStack)-1].depth == cursor.defsDepth {
-						top := cursor.defStack[len(cursor.defStack)-1]
-						cursor.defStack = cursor.defStack[:len(cursor.defStack)-1]
-						cursor.doc.defs[top.id] = top.defs
-					}
-				}
+			case "linearGradient", "radialGradient":
+				p.inGrad = false
 			}
 		case xml.CharData:
-			if cursor.inDefsStyle && smilDepth == 0 {
-				classInfo.Write(se)
+			if p.inStyle && smilDepth == 0 {
+				cssText.Write(se)
 			}
 		}
 	}
-	doc.scene = sb.finish(animBuilder, cursor.sawUnresolvedUse)
-	if cursor.legacyAbandoned {
-		doc.paths = nil
-		doc.scene.hasStaticSceneOnly = true
+	if err := p.checkPaints(); err != nil {
+		return doc, err
 	}
+	doc.scene = sb.finish(animBuilder)
 	if err := doc.scene.validateLimits(); err != nil {
 		return doc, err
 	}

@@ -253,7 +253,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		mask = p.allocAlpha(area, false)
 		for i := range mask.Pix {
 			px := dst.Pix[4*i : 4*i+4 : 4*i+4]
-			// Premultiplied sRGB luminance (matches legacy clip.go).
+			// Premultiplied sRGB luminance.
 			mask.Pix[i] = uint8((2126*uint32(px[0]) + 7152*uint32(px[1]) + 722*uint32(px[2])) / 10000)
 		}
 		if hasRegMask {

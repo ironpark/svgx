@@ -266,3 +266,40 @@ func TestAppendBinary(t *testing.T) {
 		t.Error("Node(\"r\") not found after UnmarshalBinary")
 	}
 }
+
+// Parse checks style values wherever they are, drawn or not.
+func TestParseChecksStyleEverywhere(t *testing.T) {
+	wrap := func(body string) string {
+		return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">` + body + `</svg>`
+	}
+	for _, tc := range []struct {
+		name, body string
+		wantErr    bool
+	}{
+		{"drawn", `<rect width="8" height="8" fill="notacolor"/>`, true},
+		{"unused in defs", `<defs><rect id="a" width="8" height="8" fill="notacolor"/></defs>`, true},
+		{"unused clip content", `<defs><clipPath id="c"><rect width="8" height="8" opacity="abc"/></clipPath></defs>`, true},
+		{"unused marker content", `<defs><marker id="m"><path d="M0 0h1" stroke-width="wide"/></marker></defs>`, true},
+		{"inline style in defs", `<defs><g id="a" style="transform: bogus(1)"/></defs>`, true},
+		{"missing paint server", `<rect width="8" height="8" fill="url(#none)"/>`, true},
+		{"missing paint server in defs", `<defs><rect id="a" width="8" height="8" stroke="url(#none)"/></defs>`, true},
+		{"paint server defined later", `<rect width="8" height="8" fill="url(#g)"/><defs><linearGradient id="g"><stop offset="0" stop-color="#00f"/></linearGradient></defs>`, false},
+		{"paint server later in defs", `<defs><rect id="a" width="8" height="8" fill="url(#g)"/><linearGradient id="g"><stop offset="0" stop-color="#00f"/></linearGradient></defs><use href="#a"/>`, false},
+		{"unknown element in defs", `<defs><filter id="f"><feGaussianBlur stdDeviation="2" flood-opacity="abc"/></filter></defs><rect width="8" height="8"/>`, false},
+		{"unknown element drawn", `<filter id="f"/>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := svgx.Parse(strings.NewReader(wrap(tc.body)))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Parse error = %v, want error: %t", err, tc.wantErr)
+			}
+			if err != nil || !strings.Contains(tc.name, "paint server") {
+				return
+			}
+			blue := color.RGBA{B: 0xff, A: 0xff}
+			if got := drawNew(t, d, nil).RGBAAt(4, 4); got != blue {
+				t.Errorf("pixel = %v, want %v: the gradient was not found", got, blue)
+			}
+		})
+	}
+}

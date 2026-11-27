@@ -6,38 +6,25 @@ package svgx
 
 import (
 	"encoding/xml"
-	"errors"
-	"slices"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
 )
 
-var errUnresolvedUse = errors.New("href ID in use statement was not found in saved defs")
+// knownTags are the elements a document may hold where it is drawn. Parse
+// refuses any other there; see parseDocument.
+var knownTags = map[string]bool{
+	"svg": true, "g": true, "use": true,
+	"line": true, "rect": true, "circle": true, "ellipse": true,
+	"polyline": true, "polygon": true, "path": true,
+	"defs": true, "style": true, "title": true, "desc": true,
+	"linearGradient": true, "radialGradient": true, "stop": true,
+}
 
-// svgFunc defines function interface to use as drawing implementation.
+// svgFunc reads an element's attributes into the parser or its document.
 type svgFunc func(c *parser, attrs []xml.Attr) error
 
 var (
-	drawFuncs = map[string]svgFunc{
-		"svg":            svgF,
-		"g":              gF,
-		"line":           lineF,
-		"stop":           stopF,
-		"rect":           rectF,
-		"circle":         circleF,
-		"ellipse":        circleF, //circleF handles ellipse also
-		"polyline":       polylineF,
-		"polygon":        polygonF,
-		"path":           pathF,
-		"desc":           gF, // title and desc are read past
-		"defs":           defsF,
-		"style":          styleF,
-		"title":          gF,
-		"linearGradient": linearGradientF,
-		"radialGradient": radialGradientF,
-	}
-
 	svgF svgFunc = func(c *parser, attrs []xml.Attr) error {
 		c.doc.viewBox.X = 0
 		c.doc.viewBox.Y = 0
@@ -71,126 +58,6 @@ var (
 		if c.doc.viewBox.H == 0 {
 			c.doc.viewBox.H = height
 		}
-		return nil
-	}
-	gF    svgFunc = func(*parser, []xml.Attr) error { return nil } // g does nothing but push the style
-	rectF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		var x, y, w, h, rx, ry float64
-		var setRx, setRy bool
-		var err error
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "x":
-				x, err = parseFloat(attr.Value, 64)
-			case "y":
-				y, err = parseFloat(attr.Value, 64)
-			case "width":
-				w, err = parseFloat(attr.Value, 64)
-			case "height":
-				h, err = parseFloat(attr.Value, 64)
-			case "rx":
-				rx, err = parseFloat(attr.Value, 64)
-				setRx = true
-			case "ry":
-				ry, err = parseFloat(attr.Value, 64)
-				setRy = true
-			}
-			if err != nil {
-				return err
-			}
-		}
-		buildRect(&c.Path, x, y, w, h, rx, ry, setRx, setRy)
-		return nil
-	}
-	circleF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		var cx, cy, rx, ry float64
-		var err error
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "cx":
-				cx, err = parseFloat(attr.Value, 64)
-			case "cy":
-				cy, err = parseFloat(attr.Value, 64)
-			case "r":
-				rx, err = parseFloat(attr.Value, 64)
-				ry = rx
-			case "rx":
-				rx, err = parseFloat(attr.Value, 64)
-			case "ry":
-				ry, err = parseFloat(attr.Value, 64)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		buildEllipse(&c.Path, cx, cy, rx, ry)
-		return nil
-	}
-	lineF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		var x1, x2, y1, y2 float64
-		var err error
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "x1":
-				x1, err = parseFloat(attr.Value, 64)
-			case "x2":
-				x2, err = parseFloat(attr.Value, 64)
-			case "y1":
-				y1, err = parseFloat(attr.Value, 64)
-			case "y2":
-				y2, err = parseFloat(attr.Value, 64)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		buildLine(&c.Path, x1, y1, x2, y2)
-		return nil
-	}
-	polylineF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		c.points = c.points[:0]
-		var err error
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "points":
-				err = c.readPoints(attr.Value)
-				if len(c.points)%2 != 0 {
-					return errors.New("polygon has odd number of points")
-				}
-			}
-			if err != nil {
-				return err
-			}
-		}
-		buildPoly(&c.Path, c.points, false)
-		return nil
-	}
-	polygonF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		err := polylineF(c, attrs)
-		if len(c.points) >= 4 {
-			c.Path.Stop(true)
-		}
-		return err
-	}
-	pathF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		var err error
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "d":
-				err = c.compilePath(attr.Value)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	defsF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		c.inDefs = true
-		return nil
-	}
-	styleF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		c.inDefsStyle = true
 		return nil
 	}
 	linearGradientF svgFunc = func(c *parser, attrs []xml.Attr) error {
@@ -293,117 +160,4 @@ var (
 		}
 		return nil
 	}
-	useF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		var (
-			href          string
-			hasUnprefixed bool
-			x, y          float64
-			err           error
-		)
-		for _, attr := range attrs {
-			switch attr.Name.Local {
-			case "href":
-				if attr.Name.Space == "" {
-					href = attr.Value
-					hasUnprefixed = true
-				} else if !hasUnprefixed {
-					href = attr.Value
-				}
-			case "x":
-				x, err = parseFloat(attr.Value, 64)
-			case "y":
-				y, err = parseFloat(attr.Value, 64)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		// Translate the Style adder matrix by use's x and y
-		c.styleStack[len(c.styleStack)-1].m =
-			c.styleStack[len(c.styleStack)-1].m.Translate(x, y)
-		if href == "" {
-			return errors.New("only use tags with href is supported")
-		}
-		if !strings.HasPrefix(href, "#") {
-			return errors.New("only the ID CSS selector is supported")
-		}
-		id := href[1:]
-		if slices.Contains(c.useStack, id) {
-			return nil // cyclic <use>
-		}
-		defs, ok := c.doc.defs[id]
-		if !ok {
-			c.sawUnresolvedUse = true
-			return errUnresolvedUse
-		}
-		c.useStack = append(c.useStack, id)
-		defer func() {
-			c.useStack = c.useStack[:len(c.useStack)-1]
-		}()
-		return c.expandDefs(defs)
-	}
 )
-
-// expandDefs draws a definition's elements where it is used, as a use, a
-// clip, a mask or a marker expands one, each under the style on top of the
-// stack. The expansion is bounded: a cyclic reference recurses until the
-// stack overflows, and nested uses expand exponentially.
-func (c *parser) expandDefs(defs []definition) error {
-	stackLen := len(c.styleStack)
-	baseDepth := c.depth
-	defer func() {
-		c.styleStack = c.styleStack[:stackLen]
-		c.depth = baseDepth
-	}()
-	for _, def := range defs {
-		if def.tag == "endg" {
-			// pop style
-			if len(c.styleStack) > stackLen {
-				c.styleStack = c.styleStack[:len(c.styleStack)-1]
-			}
-			if c.depth > baseDepth {
-				c.depth--
-			}
-			continue
-		}
-		c.depth++
-		if c.depth > c.doc.limits.depth {
-			return ErrNestingDepth
-		}
-		if err := c.pushStyle(def.attrs); err != nil {
-			return err
-		}
-		df, ok := drawFuncs[def.tag]
-		if !ok {
-			return errors.New("Cannot process svg element " + def.tag)
-		}
-		if !c.styleStack[len(c.styleStack)-1].displayNone {
-			c.useExpansions++
-			if c.useExpansions > c.doc.limits.expanded {
-				return ErrExpansionLimit
-			}
-			if err := df(c, def.attrs); err != nil {
-				if errors.Is(err, errUnresolvedUse) {
-					c.sawUnresolvedUse = true
-				} else {
-					return err
-				}
-			}
-			if err := c.addPath(def.tag); err != nil {
-				return err
-			}
-		}
-		if def.tag != "g" {
-			// pop style
-			c.styleStack = c.styleStack[:len(c.styleStack)-1]
-			c.depth--
-		}
-	}
-	return nil
-}
-
-func init() {
-	// avoids cyclical static declaration
-	// called on package initialization
-	drawFuncs["use"] = useF
-}

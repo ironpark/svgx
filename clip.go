@@ -4,125 +4,12 @@
 package svgx
 
 import (
-	"errors"
 	"image"
-	"image/color"
-	"slices"
 
 	"golang.org/x/image/math/fixed"
 
 	"github.com/ironpark/svgx/internal/rasterx"
 )
-
-// A shape drawn through a clipPath shows only where the clip's shapes are;
-// through a mask, as much as the mask's shapes are light. The clip's shapes
-// are compiled where a style names it, in the naming element's user space,
-// and drawn alone once a drawing, into a mask the size of the target; each
-// shape under it then has its color scaled at each pixel by the mask's
-// there. So a group clipped as a whole is clipped shape by shape, which is
-// the same for a clip; for a mask, it differs only where the group's
-// shapes overlap where the mask is partly light, as the fork already
-// applies a group's opacity shape by shape.
-
-// clipUse is a clip or mask as a style names it: its definition, its shapes
-// placed where they apply, and any enclosing ancestor clip or mask.
-type clipUse struct {
-	def    *captured
-	paths  []svgPath
-	parent *clipUse
-}
-
-// chainClip returns a clip chain applying inner inside outer.
-func chainClip(inner, outer *clipUse) *clipUse {
-	if inner == nil {
-		return outer
-	}
-	if outer == nil {
-		return inner
-	}
-	cp := *inner
-	cp.parent = chainClip(inner.parent, outer)
-	return &cp
-}
-
-type compiledClipKey struct {
-	def *captured
-	m   rasterx.Matrix2D
-}
-
-type compiledClipUseKey struct {
-	def    *captured
-	m      rasterx.Matrix2D
-	parent *clipUse
-}
-
-// compileClipChain compiles each newly added clipUse from u up to stop under
-// transform m, reusing previously compiled (def, m) paths and (def, m, parent)
-// clipUse nodes so repeated references to the same clipPath are compiled once.
-func (c *parser) compileClipChain(u, stop *clipUse, m rasterx.Matrix2D) (*clipUse, error) {
-	if u == nil || u == stop {
-		return u, nil
-	}
-	parent, err := c.compileClipChain(u.parent, stop, m)
-	if err != nil {
-		return nil, err
-	}
-	useKey := compiledClipUseKey{def: u.def, m: m, parent: parent}
-	if cached, ok := c.compiledClipUses[useKey]; ok {
-		return cached, nil
-	}
-	u.parent = parent
-	if err := c.compileClip(u, m); err != nil {
-		return nil, err
-	}
-	if c.compiledClipUses == nil {
-		c.compiledClipUses = make(map[compiledClipUseKey]*clipUse, 4)
-	}
-	c.compiledClipUses[useKey] = u
-	return u, nil
-}
-
-// compileClip places u's shapes in the user space m of the element naming
-// it.
-func (c *parser) compileClip(u *clipUse, m rasterx.Matrix2D) error {
-	if slices.Contains(c.clipStack, u.def) {
-		u.paths = nil
-		return nil // cyclic clip/mask reference
-	}
-	key := compiledClipKey{def: u.def, m: m}
-	if cached, ok := c.compiledClips[key]; ok {
-		u.paths = cached
-		return nil
-	}
-	c.clipStack = append(c.clipStack, u.def)
-	paths, err := c.expandCaptured(u.def, m, false)
-	c.clipStack = c.clipStack[:len(c.clipStack)-1]
-	if err != nil {
-		if errors.Is(err, errUnresolvedUse) {
-			c.sawUnresolvedUse = true
-			return nil
-		}
-		return err
-	}
-	if !u.def.mask {
-		// A clip is its shapes' geometry: what they cover, whatever their
-		// paint.
-		for i := range paths {
-			paths[i].fillerColor = paint{color: color.NRGBA{0xff, 0xff, 0xff, 0xff}}
-			paths[i].linerColor = paint{}
-			paths[i].fillOpacity = 1
-			paths[i].clip = nil
-			// A clip's shapes are filled by its rule, not their fill's.
-			paths[i].useNonZeroWinding = paths[i].nonZeroClip
-		}
-	}
-	if c.compiledClips == nil {
-		c.compiledClips = make(map[compiledClipKey][]svgPath, 4)
-	}
-	c.compiledClips[key] = paths
-	u.paths = paths
-	return nil
-}
 
 // clipResult is the evaluated clip/mask for a draw call: either empty (lets
 // nothing through), a pure integer rectangle (applied via Scanner.SetClip with

@@ -210,7 +210,7 @@ func (b *sceneBuilder) addStylesheet(text string) {
 	}
 }
 
-func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool) *scene {
+func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 	sc := b.sc
 	sc.grads = sc.doc.grads
 	if animBuilder != nil {
@@ -226,7 +226,7 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool
 		}
 		resolveElementStylePatch(sc, svganim.ElemID(i), b.fallbackClasses)
 	}
-	if !sc.hasStaticSceneOnly && sc.hasReachableSceneOnlyFeatures(sawUnresolvedUse) {
+	if !sc.hasStaticSceneOnly && sc.hasReachableSceneOnlyFeatures() {
 		sc.hasStaticSceneOnly = true
 	}
 	if sc.doc.usesCurrentColor {
@@ -252,12 +252,12 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool
 //   - any <mask> (explicit region, objectBoundingBox, isolated group masking)
 //   - explicit clip-path="inherit" or mask="inherit"
 //   - isolated container groups (<g>, <svg>, <use>) with opacity < 1 or mask
-//   - forward-referenced or non-<defs> <use>, or <use> unresolved during legacy parse
+//   - forward-referenced or non-<defs> <use>
 //   - forward-referenced <marker>
 //
 // Unreferenced resources in <defs> are ignored so plain documents keep their v1/v2 binary form.
-func (sc *scene) hasReachableSceneOnlyFeatures(sawUnresolvedUse bool) bool {
-	// Pre-classify <clipPath> definitions that cannot use the single-shape legacy clip fast path.
+func (sc *scene) hasReachableSceneOnlyFeatures() bool {
+	// Pre-classify <clipPath> definitions that are more than a single shape, which the compact binary form cannot hold.
 	complexClip := func(defID svganim.ElemID) bool {
 		def := &sc.elems[defID]
 		if sc.clipSpecs[defID].units == unitsObjectBoundingBox {
@@ -344,7 +344,7 @@ func (sc *scene) hasReachableSceneOnlyFeatures(sawUnresolvedUse bool) bool {
 		if e.geom != nil && e.geom.kind == geomUse && strings.HasPrefix(e.geom.href, "#") {
 			if targets := sc.byID[e.geom.href[1:]]; len(targets) > 0 {
 				target := targets[0]
-				if sawUnresolvedUse || target > eid || sc.elems[target].kind != kindDefs {
+				if target > eid || sc.elems[target].kind != kindDefs {
 					return true
 				}
 				enqueue(target)
