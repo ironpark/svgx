@@ -496,11 +496,15 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 			itemStyle.fillOpacity = st.accOpacity * st.fillOpacity
 			itemStyle.lineOpacity = st.accOpacity * st.strokeOpacity
 			itemStyle.color = st.color
-			if itemStyle.fillerColor.current {
-				itemStyle.fillerColor = paint{color: st.color}
-			}
-			if itemStyle.linerColor.current {
-				itemStyle.linerColor = paint{color: st.color}
+			// A currentColor paint becomes the color it names, unless that is
+			// the one the draw call has yet to give: the painter resolves it.
+			if !isRootColor(st.color) {
+				if itemStyle.fillerColor.current {
+					itemStyle.fillerColor = paint{color: st.color}
+				}
+				if itemStyle.linerColor.current {
+					itemStyle.linerColor = paint{color: st.color}
+				}
 			}
 			// Scale dasharray / dashoffset when pathLength > 0.
 			if e.pathLen > 0 && !ev.inClip && !itemStyle.linerColor.none() && (len(itemStyle.dash) > 0 || itemStyle.dashOffset != 0) {

@@ -73,7 +73,7 @@ func (d *Document) Draw(dst draw.Image, m Matrix, opts *DrawOptions) error {
 	p.scanner.Dest, p.scanner.Targ = rgba, b
 	p.dasher.SetBounds(b.Dx(), b.Dy())
 	p.evalOpts = makeEvalOptions(opts)
-	err := d.drawWithPainter(p, nil, nil, 1, m.toRasterx(), &p.evalOpts)
+	err := d.drawWithPainter(p, nil, 1, m.toRasterx(), &p.evalOpts)
 	// Release dst and any retained masks before returning the painter to the pool.
 	p.release()
 	painterPool.Put(p)

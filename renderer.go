@@ -16,7 +16,6 @@ type Renderer struct {
 	doc     *Document
 	painter *painter
 	fr      frame
-	clips   []clipResult
 }
 
 // NewRenderer creates a reusable Renderer for d.
@@ -48,7 +47,7 @@ func (r *Renderer) Draw(dst draw.Image, m Matrix, opts *DrawOptions) error {
 	p.scanner.Dest, p.scanner.Targ = rgba, b
 	p.dasher.SetBounds(b.Dx(), b.Dy())
 	p.evalOpts = makeEvalOptions(opts)
-	err := r.doc.drawWithPainter(p, &r.fr, &r.clips, 1, m.toRasterx(), &p.evalOpts)
+	err := r.doc.drawWithPainter(p, &r.fr, 1, m.toRasterx(), &p.evalOpts)
 
 	// Drop references to the caller's image and options while keeping caches warm.
 	p.evalOpts = evalOptions{}
@@ -87,5 +86,4 @@ func (r *Renderer) Release() {
 		r.painter = nil
 	}
 	r.fr = frame{}
-	r.clips = nil
 }

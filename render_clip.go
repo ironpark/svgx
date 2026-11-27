@@ -182,20 +182,22 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 	}
 
 	// For <mask>, classify explicit/default mask region rect in pixel space.
-	var regPath rasterx.Path
+	// The region's outline is kept in p: a local would be allocated for
+	// every scope, mask or not.
+	p.regPath = p.regPath[:0]
 	var regM rasterx.Matrix2D
 	regIntRect := image.Rectangle{}
 	hasRegIntRect := false
 	hasRegMask := false
 	if sc.isMask && sc.hasRegion {
-		buildRect(&regPath, sc.regX, sc.regY, sc.regW, sc.regH, 0, 0, false, false)
-		if len(regPath) == 0 {
+		buildRect(&p.regPath, sc.regX, sc.regY, sc.regW, sc.regH, 0, 0, false, false)
+		if len(p.regPath) == 0 {
 			res := clipResult{set: true, empty: true}
 			clips[scopeIdx] = res
 			return res
 		}
 		regM = t.Mult(sc.regWorld)
-		if r, ok := axisAlignedIntRect(regPath, regM); ok {
+		if r, ok := axisAlignedIntRect(p.regPath, regM); ok {
 			r = r.Intersect(targetRect)
 			if r.Empty() {
 				res := clipResult{set: true, empty: true}
@@ -233,8 +235,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		regStyle := defaultStyle
 		regStyle.m = sc.regWorld
 		regStyle.fillerColor = paint{color: whiteNRGBA}
-		svgp := svgPath{pathStyle: regStyle, path: regPath}
-		svgp.drawThrough(c, 1, t, clipResult{})
+		drawPath(c, &regStyle, p.regPath, 1, t, clipResult{}, trimSpec{}, nil)
 		area = area.Intersect(c.scanner.Touched)
 	}
 	if area.Empty() {
@@ -261,8 +262,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 			regStyle := defaultStyle
 			regStyle.m = sc.regWorld
 			regStyle.fillerColor = paint{color: whiteNRGBA}
-			svgp := svgPath{pathStyle: regStyle, path: regPath}
-			svgp.drawThrough(c, 1, t, clipResult{})
+			drawPath(c, &regStyle, p.regPath, 1, t, clipResult{}, trimSpec{}, nil)
 			c.scanner.DestAlpha = nil
 			for i := range mask.Pix {
 				mask.Pix[i] = uint8((uint32(mask.Pix[i])*uint32(regAlpha.Pix[i]) + 127) / 255)
@@ -283,9 +283,8 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 					continue
 				}
 			}
-			c.currentColor = it.style.color
-			svgp := svgPath{pathStyle: it.style, path: it.path}
-			svgp.drawThroughTrim(c, 1, t, subClip, it.trim, it.lens)
+			c.currentColor = p.itemColor(it.style.color)
+			drawPath(c, &it.style, it.path, 1, t, subClip, it.trim, it.lens)
 		}
 		c.scanner.DestAlpha = nil
 	}

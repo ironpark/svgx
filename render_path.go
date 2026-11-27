@@ -20,25 +20,16 @@ type svgPath struct {
 	path rasterx.Path
 }
 
-// draw draws the compiled svgPath with p while applying transform t.
-func (svgp *svgPath) draw(p *painter, opacity float64, t rasterx.Matrix2D) {
-	svgp.drawThrough(p, opacity, t, clipResult{})
-}
-
-// drawThrough draws the path as draw does, clipped or masked by
-// clip where it is set; see clip.go. It leaves svgp as it is,
-// so that a document can be drawn from goroutines at once.
-func (svgp *svgPath) drawThrough(p *painter, opacity float64, t rasterx.Matrix2D, clip clipResult) {
-	svgp.drawThroughTrim(p, opacity, t, clip, trimSpec{}, nil)
-}
-
-func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matrix2D, clip clipResult, trim trimSpec, lt *lengthTable) {
+// drawPath draws path in style st with p under t at opacity, clipped or masked
+// by clip where it is set, its stroke cut to trim. It changes neither st nor
+// path, so that a document can be drawn from several goroutines at once.
+func drawPath(p *painter, st *pathStyle, path rasterx.Path, opacity float64, t rasterx.Matrix2D, clip clipResult, trim trimSpec, lt *lengthTable) {
 	if clip.empty {
 		return
 	}
 	r, rf, adder := p.dasher, &p.dasher.Filler, &p.adder
-	adder.M = t.Mult(svgp.m)
-	fill := !svgp.fillerColor.none()
+	adder.M = t.Mult(st.m)
+	fill := !st.fillerColor.none()
 	if clip.set {
 		p.scanner.SetClip(clip.rect)
 		p.scanner.SetAlphaMask(clip.mask)
@@ -50,12 +41,12 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 	if fill {
 		r.Clear()
 		adder.Adder = rf
-		svgp.path.AddTo(adder)
-		rf.SetWinding(svgp.useNonZeroWinding)
-		rf.SetPaint(svgp.fillerColor.paint(p, svgp.path, svgp.fillOpacity*opacity, adder.M))
+		path.AddTo(adder)
+		rf.SetWinding(st.useNonZeroWinding)
+		rf.SetPaint(st.fillerColor.paint(p, path, st.fillOpacity*opacity, adder.M))
 		rf.Draw()
 	}
-	if !svgp.linerColor.none() && svgp.lineWidth > 0 {
+	if !st.linerColor.none() && st.lineWidth > 0 {
 		tMode, trimA, trimB := trim.classify()
 		if tMode == trimEmpty {
 			return
@@ -65,17 +56,17 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 		// fills it all, whatever the fill's rule.
 		r.SetWinding(true)
 		adder.Adder = r
-		lineGap := svgp.lineGap
+		lineGap := st.lineGap
 		if lineGap == nil {
 			lineGap = defaultStyle.lineGap
 		}
-		lineCap := svgp.lineCap
+		lineCap := st.lineCap
 		if lineCap == nil {
 			lineCap = defaultStyle.lineCap
 		}
 		leadLineCap := lineCap
-		if svgp.leadLineCap != nil {
-			leadLineCap = svgp.leadLineCap
+		if st.leadLineCap != nil {
+			leadLineCap = st.leadLineCap
 		}
 		// A stroke is as wide as its transform makes it: user units, not
 		// pixels. Where the transform keeps shapes, turning and scaling
@@ -95,7 +86,7 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 			return // nothing of the picture is left to see
 		}
 		boundsOnly := p.scanner.Dest == nil && p.scanner.DestAlpha == nil
-		dash := svgp.dash
+		dash := st.dash
 		if boundsOnly {
 			// Measurement pass uses the undashed stroke envelope so dash
 			// generation and per-draw transition charging happen only once,
@@ -120,18 +111,18 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 		}
 		// The stroker halves the width: rounded to a whole half, it is
 		// within a 64th of what was asked for.
-		r.SetStroke(2*fixed.Int26_6(math.Round(svgp.lineWidth*scale*32)),
-			fixed.Int26_6(svgp.miterLimit*64), leadLineCap, lineCap,
-			lineGap, svgp.lineJoin, dash, svgp.dashOffset*scale)
+		r.SetStroke(2*fixed.Int26_6(math.Round(st.lineWidth*scale*32)),
+			fixed.Int26_6(st.miterLimit*64), leadLineCap, lineCap,
+			lineGap, st.lineJoin, dash, st.dashOffset*scale)
 		if tMode == trimCut {
 			if lt == nil {
-				lt = buildLengthTable(svgp.path)
+				lt = buildLengthTable(path)
 			}
-			emitTrimmedStroke(lt, trimA, trimB, adder.M, r, len(r.Dashes) > 0, svgp.dashOffset, scale)
+			emitTrimmedStroke(lt, trimA, trimB, adder.M, r, len(r.Dashes) > 0, st.dashOffset, scale)
 		} else {
-			svgp.path.AddTo(adder)
+			path.AddTo(adder)
 		}
-		r.SetPaint(svgp.linerColor.paint(p, svgp.path, svgp.lineOpacity*opacity, m))
+		r.SetPaint(st.linerColor.paint(p, path, st.lineOpacity*opacity, m))
 		r.Draw()
 	}
 }

@@ -30,6 +30,9 @@ type painter struct {
 	// currentColor is the resolved CSS color for paint{current: true} and
 	// currentColor gradient stops during the active draw call. nil means black.
 	currentColor color.Color
+	// rootColor is the currentColor of the draw call in progress, which a
+	// frame evaluated ahead of it names with rootCurrentColor.
+	rootColor color.Color
 	// evalOpts holds the options of the draw call in progress, so that taking
 	// their address does not allocate.
 	evalOpts evalOptions
@@ -64,8 +67,11 @@ type painter struct {
 	// groups (opacity < 1 or group mask), indexed by groupDepth.
 	groupPool  []image.RGBA
 	groupDepth int
-	// clipMasks caches resolved clipResults for legacy drawLegacyTransformed.
-	clipMasks map[*clipUse]clipResult
+	// scopeClips holds the clip and mask scopes of the frame being drawn, as
+	// far as they have been resolved.
+	scopeClips []clipResult
+	// regPath is the outline of the mask region being resolved.
+	regPath rasterx.Path
 }
 
 // newPainter returns a painter of a width by height mask, placed at targ
@@ -86,14 +92,12 @@ func (p *painter) release() {
 	p.scanner.SetPaint(rasterx.Paint{})
 	p.dasher.EndDraw()
 	p.currentColor = nil
+	p.rootColor = nil
 	p.evalOpts = evalOptions{}
 	p.alphaUsed = 0
 	p.groupDepth = 0
-	if len(p.clipMasks) > 256 {
-		p.clipMasks = nil
-	} else {
-		clear(p.clipMasks)
-	}
+	clear(p.scopeClips)
+	p.scopeClips = p.scopeClips[:0]
 	if len(p.gradCache) > 256 {
 		p.gradCache = nil
 	} else {
@@ -274,4 +278,12 @@ func (p *painter) scratch(r image.Rectangle) *image.RGBA {
 	m.Pix, m.Stride, m.Rect = m.Pix[:n], 4*r.Dx(), r
 	clear(m.Pix)
 	return m
+}
+
+// itemColor is the currentColor an item of color c is drawn with.
+func (p *painter) itemColor(c color.Color) color.Color {
+	if isRootColor(c) {
+		return p.rootColor
+	}
+	return c
 }

@@ -61,3 +61,20 @@ var defaultStyle = pathStyle{
 	useNonZeroWinding: true, nonZeroClip: true, fillerColor: paint{color: color.NRGBA{0x00, 0x00, 0x00, 0xff}},
 	lineCap: rasterx.ButtCap, lineJoin: rasterx.Bevel, m: rasterx.Identity,
 }
+
+// rootColorMarker stands for the currentColor a draw call is given, in a frame
+// evaluated ahead of any draw call: see Document.staticFrame. It is black
+// should it ever be drawn as it is.
+type rootColorMarker struct{}
+
+func (*rootColorMarker) RGBA() (r, g, b, a uint32) { return 0, 0, 0, 0xffff }
+
+// rootCurrentColor is the one rootColorMarker.
+var rootCurrentColor color.Color = &rootColorMarker{}
+
+// isRootColor reports whether c is rootCurrentColor. It is a type assertion
+// rather than a comparison, which would panic on a caller's uncomparable color.
+func isRootColor(c color.Color) bool {
+	_, ok := c.(*rootColorMarker)
+	return ok
+}

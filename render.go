@@ -7,6 +7,7 @@ package svgx
 
 import (
 	"image"
+	"image/color"
 	"sync"
 
 	"github.com/ironpark/svgx/internal/rasterx"
@@ -18,33 +19,29 @@ var framePool = sync.Pool{
 	},
 }
 
-func renderFrame(p *painter, fr *frame, clipsBuf *[]clipResult, opacity float64, t rasterx.Matrix2D) {
+// renderFrame draws fr with p. rootColor is the draw call's currentColor, for
+// the items of a frame that was evaluated with rootCurrentColor.
+func renderFrame(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, rootColor color.Color) {
 	p.resetAlphaPool()
+	prevRoot := p.rootColor
+	p.rootColor = rootColor
 	p.dasher.BeginDraw()
 	nScopes := len(fr.scopes)
-	var clips []clipResult
-	if nScopes > 0 {
-		if clipsBuf != nil {
-			if cap(*clipsBuf) < nScopes {
-				*clipsBuf = make([]clipResult, nScopes)
-			} else {
-				*clipsBuf = (*clipsBuf)[:nScopes]
-				clear(*clipsBuf)
-			}
-			clips = *clipsBuf
-		} else {
-			clips = make([]clipResult, nScopes)
-		}
+	if cap(p.scopeClips) < nScopes {
+		p.scopeClips = make([]clipResult, nScopes)
+	} else {
+		p.scopeClips = p.scopeClips[:nScopes]
+		clear(p.scopeClips)
 	}
+	clips := p.scopeClips
 
 	prevCC := p.currentColor
 	defer func() {
 		p.dasher.EndDraw()
 		p.currentColor = prevCC
+		p.rootColor = prevRoot
 		p.resetAlphaPool()
-		if clipsBuf != nil && len(*clipsBuf) > 0 {
-			clear(*clipsBuf)
-		}
+		clear(clips) // let go of the masks
 	}()
 
 	targetBounds := p.scanner.Targ
@@ -82,9 +79,8 @@ func measureItemsBounds(p *painter, fr *frame, clips []clipResult, items []drawI
 					continue
 				}
 			}
-			p.currentColor = it.style.color
-			svgp := svgPath{pathStyle: it.style, path: it.path}
-			svgp.drawThroughTrim(p, 1, t, clip, it.trim, it.lens)
+			p.currentColor = p.itemColor(it.style.color)
+			drawPath(p, &it.style, it.path, 1, t, clip, it.trim, it.lens)
 		}
 	}
 }
@@ -156,22 +152,56 @@ func renderItemRange(p *painter, fr *frame, clips []clipResult, items []drawItem
 			if it.scope >= 0 {
 				clip = scopeClip(p, fr, clips, it.scope, t, targetBounds)
 			}
-			p.currentColor = it.style.color
-			svgp := svgPath{pathStyle: it.style, path: it.path}
-			svgp.drawThroughTrim(p, opacity, t, clip, it.trim, it.lens)
+			p.currentColor = p.itemColor(it.style.color)
+			drawPath(p, &it.style, it.path, opacity, t, clip, it.trim, it.lens)
 		}
 	}
 }
 
-func (s *Document) drawWithPainter(p *painter, fr *frame, clipsBuf *[]clipResult, opacity float64, t rasterx.Matrix2D, opts *evalOptions) error {
-	// A document restored from the compact binary form has no scene: it is
-	// static, and overrides have nothing to name.
-	if s.canUseFastPath(opts) {
-		prevCC := p.currentColor
-		p.currentColor = opts.currentColor
-		s.drawLegacyTransformed(p, opacity, t)
-		p.currentColor = prevCC
-		return nil
+// staticCache is a document's picture when nothing changes it: no animation
+// and no overrides. It is evaluated once, on the first draw that wants it, and
+// drawn from any number of goroutines after that.
+type staticCache struct {
+	once sync.Once
+	fr   frame
+	err  error
+}
+
+// staticFrame returns the document's frame evaluated without animation or
+// overrides, with rootCurrentColor standing for the draw call's currentColor,
+// or the limit error that evaluating it met. The frame is shared: read only.
+func (s *Document) staticFrame() (*frame, error) {
+	c := s.static
+	if c == nil {
+		return nil, nil // the zero Document
+	}
+	c.once.Do(func() {
+		if s.scene != nil {
+			c.err = s.scene.evaluate(&c.fr, &evalOptions{currentColor: rootCurrentColor})
+			return
+		}
+		// A document read from the compact binary form is its paths alone.
+		c.fr.items = make([]drawItem, len(s.paths))
+		for i := range s.paths {
+			sp := &s.paths[i]
+			st := sp.pathStyle
+			st.color = rootCurrentColor
+			c.fr.items[i] = drawItem{elem: -1, world: st.m, style: st, path: sp.path, scope: -1, kind: itemShape, visible: true}
+		}
+	})
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &c.fr, nil
+}
+
+func (s *Document) drawWithPainter(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, opts *evalOptions) error {
+	if s.scene == nil || !(opts.animate && s.Animated()) && !opts.overrides.hasAny() {
+		static, err := s.staticFrame()
+		if static != nil {
+			renderFrame(p, static, opacity, t, opts.currentColor)
+		}
+		return err
 	}
 	pooled := false
 	if fr == nil {
@@ -180,7 +210,7 @@ func (s *Document) drawWithPainter(p *painter, fr *frame, clipsBuf *[]clipResult
 	}
 	err := s.scene.evaluate(fr, opts)
 	if err == nil {
-		renderFrame(p, fr, clipsBuf, opacity, t)
+		renderFrame(p, fr, opacity, t, nil)
 	}
 	if pooled {
 		fr.reset()
@@ -189,66 +219,28 @@ func (s *Document) drawWithPainter(p *painter, fr *frame, clipsBuf *[]clipResult
 	return err
 }
 
-// forceSceneDraw draws s unconditionally through the scene graph in static mode.
-// Used by differential tests to verify pixel-identical output against legacy Draw.
+// forceSceneDraw draws s through a fresh static evaluation of the scene graph
+// rather than the cached one. Differential tests compare the two.
 func (s *Document) forceSceneDraw(p *painter, opacity float64, t rasterx.Matrix2D) {
 	if s.scene == nil {
-		s.drawLegacyTransformed(p, opacity, t)
+		if static, _ := s.staticFrame(); static != nil {
+			renderFrame(p, static, opacity, t, nil)
+		}
 		return
 	}
 	fr := framePool.Get().(*frame)
 	if err := s.scene.evaluate(fr, &evalOptions{animate: false}); err == nil {
-		renderFrame(p, fr, nil, opacity, t)
+		renderFrame(p, fr, opacity, t, nil)
 	}
 	fr.reset()
 	framePool.Put(fr)
 }
 
-func (s *Document) canUseFastPath(opts *evalOptions) bool {
-	if s.scene == nil {
-		return true
-	}
-	if s.needsSceneForStatic() {
-		return false
-	}
-	if opts.animate && s.Animated() {
-		return false
-	}
-	return !opts.overrides.hasAny()
-}
-
+// needsSceneForStatic reports whether the document's flat path list falls
+// short of its picture, so that only the full binary form can hold it.
 func (s *Document) needsSceneForStatic() bool {
 	if s == nil || s.scene == nil {
 		return false
 	}
 	return s.scene.hasStaticSceneOnly || s.gradHasCurrentColor
-}
-
-func (s *Document) drawLegacyTransformed(p *painter, opacity float64, t rasterx.Matrix2D) {
-	// Each clip or mask is drawn once per drawing, for every shape under it.
-	p.resetAlphaPool()
-	p.dasher.BeginDraw()
-	defer p.dasher.EndDraw()
-	usedClips := false
-	for i := range s.paths {
-		svgp := &s.paths[i]
-		if svgp.clip == nil {
-			svgp.draw(p, opacity, t)
-			continue
-		}
-		if !usedClips {
-			usedClips = true
-			if p.clipMasks == nil {
-				p.clipMasks = make(map[*clipUse]clipResult, 4)
-			} else {
-				clear(p.clipMasks)
-			}
-		}
-		clip := svgp.clip.maskImage(p, t, p.clipMasks)
-		svgp.drawThrough(p, opacity, t, clip)
-	}
-	if usedClips {
-		clear(p.clipMasks)
-		p.resetAlphaPool()
-	}
 }

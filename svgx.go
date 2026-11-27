@@ -94,6 +94,7 @@ type Document struct {
 	classes map[string][]svganim.Decl
 
 	scene               *scene
+	static              *staticCache
 	usesCurrentColor    bool
 	gradHasCurrentColor bool
 }

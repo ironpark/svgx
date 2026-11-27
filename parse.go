@@ -19,7 +19,7 @@ import (
 // is enough to draw many icons. It fails on an element or a path command
 // it does not handle.
 func parseDocument(stream io.Reader, lim limits) (*Document, error) {
-	doc := &Document{limits: lim, defs: make(map[string][]definition), grads: make(map[string]*rasterx.Gradient),
+	doc := &Document{static: new(staticCache), limits: lim, defs: make(map[string][]definition), grads: make(map[string]*rasterx.Gradient),
 		clips: map[string]*captured{}, markers: map[string]*captured{}}
 	cursor := &parser{styleStack: []pathStyle{defaultStyle}, doc: doc}
 	sb := newSceneBuilder(doc)

@@ -185,7 +185,7 @@ func readBinaryCompact(r *binaryReader, v byte) (*Document, error) {
 	if v >= binaryVersionV2 {
 		knownFlags = binaryKnownFlagsV2
 	}
-	s := &Document{limits: defaultLimits()}
+	s := &Document{static: new(staticCache), limits: defaultLimits()}
 	s.viewBox.X, s.viewBox.Y, s.viewBox.W, s.viewBox.H = r.float(), r.float(), r.float(), r.float()
 	s.paths = make([]svgPath, r.countFor(2))
 	for i := range s.paths {
@@ -260,7 +260,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 		return nil, errBinary
 	}
 
-	doc := &Document{limits: defaultLimits()}
+	doc := &Document{static: new(staticCache), limits: defaultLimits()}
 	doc.viewBox.X, doc.viewBox.Y, doc.viewBox.W, doc.viewBox.H = r.float(), r.float(), r.float(), r.float()
 	if r.err != nil || !isFinite(doc.viewBox.X) || !isFinite(doc.viewBox.Y) || !isFinite(doc.viewBox.W) || !isFinite(doc.viewBox.H) {
 		return nil, errBinary
