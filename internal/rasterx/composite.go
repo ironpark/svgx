@@ -78,51 +78,18 @@ func compositeOverUnmaskedOpaque(dst, src *image.RGBA, r image.Rectangle, w int)
 		sOff := src.PixOffset(r.Min.X, y)
 		dRow := dst.Pix[dOff : dOff+nBytes : dOff+nBytes]
 		sRow := src.Pix[sOff : sOff+nBytes : sOff+nBytes]
-		for i := 0; i < nBytes; i += 4 {
-			sr8, sg8, sb8, sa8 := sRow[i], sRow[i+1], sRow[i+2], sRow[i+3]
-			if sr8|sg8|sb8|sa8 == 0 {
-				continue
-			}
-			if sa8 == 0xff {
-				dRow[i], dRow[i+1], dRow[i+2], dRow[i+3] = sr8, sg8, sb8, 0xff
-				continue
-			}
-			sr := uint64(sr8) * 0x101
-			sg := uint64(sg8) * 0x101
-			sb := uint64(sb8) * 0x101
-			sa := uint64(sa8) * 0x101
-			a := uint64(0xffff) - sa
-			dRow[i+0] = uint8(min((uint64(dRow[i+0])*0x101*a+sr*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+1] = uint8(min((uint64(dRow[i+1])*0x101*a+sg*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+2] = uint8(min((uint64(dRow[i+2])*0x101*a+sb*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+3] = uint8(min((uint64(dRow[i+3])*0x101*a+sa*0xffff)/0xffff, 0xffff) >> 8)
-		}
+		compositeUnmaskedOpaqueRow(dRow, sRow)
 	}
 }
 
 func compositeOverUnmaskedOpacity(dst, src *image.RGBA, r image.Rectangle, w int, op16 uint32) {
 	nBytes := 4 * w
-	op := uint64(op16)
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		dOff := dst.PixOffset(r.Min.X, y)
 		sOff := src.PixOffset(r.Min.X, y)
 		dRow := dst.Pix[dOff : dOff+nBytes : dOff+nBytes]
 		sRow := src.Pix[sOff : sOff+nBytes : sOff+nBytes]
-		for i := 0; i < nBytes; i += 4 {
-			sr8, sg8, sb8, sa8 := sRow[i], sRow[i+1], sRow[i+2], sRow[i+3]
-			if sr8|sg8|sb8|sa8 == 0 {
-				continue
-			}
-			sr := uint64(sr8) * 0x101
-			sg := uint64(sg8) * 0x101
-			sb := uint64(sb8) * 0x101
-			sa := uint64(sa8) * 0x101
-			a := uint64(0xffff) - (sa * op / 0xffff)
-			dRow[i+0] = uint8(min((uint64(dRow[i+0])*0x101*a+sr*op)/0xffff, 0xffff) >> 8)
-			dRow[i+1] = uint8(min((uint64(dRow[i+1])*0x101*a+sg*op)/0xffff, 0xffff) >> 8)
-			dRow[i+2] = uint8(min((uint64(dRow[i+2])*0x101*a+sb*op)/0xffff, 0xffff) >> 8)
-			dRow[i+3] = uint8(min((uint64(dRow[i+3])*0x101*a+sa*op)/0xffff, 0xffff) >> 8)
-		}
+		compositeUnmaskedOpacityRow(dRow, sRow, op16)
 	}
 }
 
@@ -135,48 +102,12 @@ func compositeOverMaskedOpaque(dst, src *image.RGBA, mask *image.Alpha, r image.
 		dRow := dst.Pix[dOff : dOff+nBytes : dOff+nBytes]
 		sRow := src.Pix[sOff : sOff+nBytes : sOff+nBytes]
 		mRow := mask.Pix[mOff : mOff+w : mOff+w]
-		for x := range w {
-			am := uint64(mRow[x])
-			if am == 0 {
-				continue
-			}
-			i := 4 * x
-			sr8, sg8, sb8, sa8 := sRow[i], sRow[i+1], sRow[i+2], sRow[i+3]
-			if sr8|sg8|sb8|sa8 == 0 {
-				continue
-			}
-			if am == 255 {
-				if sa8 == 0xff {
-					dRow[i], dRow[i+1], dRow[i+2], dRow[i+3] = sr8, sg8, sb8, 0xff
-					continue
-				}
-				sr := uint64(sr8) * 0x101
-				sg := uint64(sg8) * 0x101
-				sb := uint64(sb8) * 0x101
-				sa := uint64(sa8) * 0x101
-				a := uint64(0xffff) - sa
-				dRow[i+0] = uint8(min((uint64(dRow[i+0])*0x101*a+sr*0xffff)/0xffff, 0xffff) >> 8)
-				dRow[i+1] = uint8(min((uint64(dRow[i+1])*0x101*a+sg*0xffff)/0xffff, 0xffff) >> 8)
-				dRow[i+2] = uint8(min((uint64(dRow[i+2])*0x101*a+sb*0xffff)/0xffff, 0xffff) >> 8)
-				dRow[i+3] = uint8(min((uint64(dRow[i+3])*0x101*a+sa*0xffff)/0xffff, 0xffff) >> 8)
-				continue
-			}
-			sr := uint64(sr8) * 0x101 * am / 255
-			sg := uint64(sg8) * 0x101 * am / 255
-			sb := uint64(sb8) * 0x101 * am / 255
-			sa := uint64(sa8) * 0x101 * am / 255
-			a := uint64(0xffff) - sa
-			dRow[i+0] = uint8(min((uint64(dRow[i+0])*0x101*a+sr*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+1] = uint8(min((uint64(dRow[i+1])*0x101*a+sg*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+2] = uint8(min((uint64(dRow[i+2])*0x101*a+sb*0xffff)/0xffff, 0xffff) >> 8)
-			dRow[i+3] = uint8(min((uint64(dRow[i+3])*0x101*a+sa*0xffff)/0xffff, 0xffff) >> 8)
-		}
+		compositeMaskedOpaqueRow(dRow, sRow, mRow)
 	}
 }
 
 func compositeOverMaskedOpacity(dst, src *image.RGBA, mask *image.Alpha, r image.Rectangle, w int, op16 uint32, maskOffset image.Point) {
 	nBytes := 4 * w
-	op := uint64(op16)
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		dOff := dst.PixOffset(r.Min.X, y)
 		sOff := src.PixOffset(r.Min.X, y)
@@ -184,33 +115,6 @@ func compositeOverMaskedOpacity(dst, src *image.RGBA, mask *image.Alpha, r image
 		dRow := dst.Pix[dOff : dOff+nBytes : dOff+nBytes]
 		sRow := src.Pix[sOff : sOff+nBytes : sOff+nBytes]
 		mRow := mask.Pix[mOff : mOff+w : mOff+w]
-		for x := range w {
-			am := uint64(mRow[x])
-			if am == 0 {
-				continue
-			}
-			i := 4 * x
-			sr8, sg8, sb8, sa8 := sRow[i], sRow[i+1], sRow[i+2], sRow[i+3]
-			if sr8|sg8|sb8|sa8 == 0 {
-				continue
-			}
-			var sr, sg, sb, sa uint64
-			if am == 255 {
-				sr = uint64(sr8) * 0x101
-				sg = uint64(sg8) * 0x101
-				sb = uint64(sb8) * 0x101
-				sa = uint64(sa8) * 0x101
-			} else {
-				sr = uint64(sr8) * 0x101 * am / 255
-				sg = uint64(sg8) * 0x101 * am / 255
-				sb = uint64(sb8) * 0x101 * am / 255
-				sa = uint64(sa8) * 0x101 * am / 255
-			}
-			a := uint64(0xffff) - (sa * op / 0xffff)
-			dRow[i+0] = uint8(min((uint64(dRow[i+0])*0x101*a+sr*op)/0xffff, 0xffff) >> 8)
-			dRow[i+1] = uint8(min((uint64(dRow[i+1])*0x101*a+sg*op)/0xffff, 0xffff) >> 8)
-			dRow[i+2] = uint8(min((uint64(dRow[i+2])*0x101*a+sb*op)/0xffff, 0xffff) >> 8)
-			dRow[i+3] = uint8(min((uint64(dRow[i+3])*0x101*a+sa*op)/0xffff, 0xffff) >> 8)
-		}
+		compositeMaskedOpacityRow(dRow, sRow, mRow, op16)
 	}
 }

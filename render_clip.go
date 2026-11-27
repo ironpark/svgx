@@ -168,11 +168,9 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 			if parent.set && parent.mask != nil {
 				w := mask.Rect.Dx()
 				for y := mask.Rect.Min.Y; y < mask.Rect.Max.Y; y++ {
-					mRow := mask.Pix[mask.PixOffset(mask.Rect.Min.X, y) : mask.PixOffset(mask.Rect.Min.X, y)+w]
-					pRow := parent.mask.Pix[parent.mask.PixOffset(mask.Rect.Min.X, y) : parent.mask.PixOffset(mask.Rect.Min.X, y)+w]
-					for x := range w {
-						mRow[x] = uint8((uint32(mRow[x])*uint32(pRow[x]) + 127) / 255)
-					}
+					mOff := mask.PixOffset(mask.Rect.Min.X, y)
+					pOff := parent.mask.PixOffset(mask.Rect.Min.X, y)
+					rasterx.MulAlpha(mask.Pix[mOff:mOff+w:mOff+w], parent.mask.Pix[pOff:pOff+w:pOff+w])
 				}
 			}
 			res := clipResult{set: true, rect: mask.Rect, mask: mask}
@@ -251,11 +249,8 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		renderItemRange(c, fr, clips, items, 0, len(items), 1, t, b)
 		c.scanner.Dest = nil
 		mask = p.allocAlpha(area, false)
-		for i := range mask.Pix {
-			px := dst.Pix[4*i : 4*i+4 : 4*i+4]
-			// Premultiplied sRGB luminance.
-			mask.Pix[i] = uint8((2126*uint32(px[0]) + 7152*uint32(px[1]) + 722*uint32(px[2])) / 10000)
-		}
+		// Premultiplied sRGB luminance.
+		rasterx.LuminanceAlpha(mask.Pix, dst.Pix)
 		if hasRegMask {
 			regAlpha := p.allocAlpha(area, true)
 			c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, regAlpha, image.Rectangle{}
@@ -264,9 +259,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 			regStyle.fillerColor = paint{color: whiteNRGBA}
 			drawPath(c, &regStyle, p.regPath, 1, t, clipResult{}, trimSpec{}, nil)
 			c.scanner.DestAlpha = nil
-			for i := range mask.Pix {
-				mask.Pix[i] = uint8((uint32(mask.Pix[i])*uint32(regAlpha.Pix[i]) + 127) / 255)
-			}
+			rasterx.MulAlpha(mask.Pix, regAlpha.Pix)
 		}
 	} else {
 		mask = p.allocAlpha(area, true)
@@ -293,11 +286,9 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 	if parent.set && parent.mask != nil {
 		w := mask.Rect.Dx()
 		for y := mask.Rect.Min.Y; y < mask.Rect.Max.Y; y++ {
-			mRow := mask.Pix[mask.PixOffset(mask.Rect.Min.X, y) : mask.PixOffset(mask.Rect.Min.X, y)+w]
-			pRow := parent.mask.Pix[parent.mask.PixOffset(mask.Rect.Min.X, y) : parent.mask.PixOffset(mask.Rect.Min.X, y)+w]
-			for x := range w {
-				mRow[x] = uint8((uint32(mRow[x])*uint32(pRow[x]) + 127) / 255)
-			}
+			mOff := mask.PixOffset(mask.Rect.Min.X, y)
+			pOff := parent.mask.PixOffset(mask.Rect.Min.X, y)
+			rasterx.MulAlpha(mask.Pix[mOff:mOff+w:mOff+w], parent.mask.Pix[pOff:pOff+w:pOff+w])
 		}
 	}
 	res := clipResult{set: true, rect: mask.Rect, mask: mask}

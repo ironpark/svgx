@@ -20,7 +20,7 @@ type (
 	// row in alphaMask (0..0xff, or nil if unmasked). x0 and y are in paint
 	// coordinates.
 	SpanPainter interface {
-		BlendSpan(pix []uint8, mask []uint32, alphaMask []uint8, x0, y int)
+		BlendSpan(pix []uint8, mask []uint16, alphaMask []uint8, x0, y int)
 	}
 
 	// Paint is what a path is drawn with: Span if non-nil, else Func's color at
@@ -242,12 +242,7 @@ func (s *ScannerGV) drawRGBA(dst *image.RGBA) {
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		mask := z.rowAlphas(y)
 		if s.covScale != 0 {
-			sc := s.covScale
-			for i, ma := range mask {
-				if ma != 0 {
-					mask[i] = (ma*sc + 0x7fff) / 0xffff
-				}
-			}
+			scaleCoverage(mask, s.covScale)
 		}
 		pix := dst.Pix[dst.PixOffset(s.Targ.Min.X+r.Min.X, s.Targ.Min.Y+y):]
 		var amRow []uint8
@@ -271,7 +266,7 @@ func (s *ScannerGV) drawRGBA(dst *image.RGBA) {
 		if amRow == nil {
 			for i, ma := range mask {
 				if ma != 0 {
-					blendOne(pix[4*i:4*i+4:4*i+4], ma, f(x0+i, py))
+					blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), f(x0+i, py))
 				}
 			}
 		} else {
@@ -292,7 +287,7 @@ func (s *ScannerGV) drawRGBA(dst *image.RGBA) {
 						A: uint16(uint32(c.A) * a / 255),
 					}
 				}
-				blendOne(pix[4*i:4*i+4:4*i+4], ma, c)
+				blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
 			}
 		}
 	}
@@ -306,30 +301,10 @@ func (s *ScannerGV) drawAlpha(dst *image.Alpha) {
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		mask := z.rowAlphas(y)
 		if s.covScale != 0 {
-			sc := s.covScale
-			for i, ma := range mask {
-				if ma != 0 {
-					mask[i] = (ma*sc + 0x7fff) / 0xffff
-				}
-			}
+			scaleCoverage(mask, s.covScale)
 		}
 		pix := dst.Pix[dst.PixOffset(s.Targ.Min.X+r.Min.X, s.Targ.Min.Y+y):]
-		for i, ma := range mask {
-			if ma == 0 {
-				continue
-			}
-			if ma == 0xffff {
-				pix[i] = 0xff
-				continue
-			}
-			d := uint32(pix[i])
-			if d == 0 {
-				pix[i] = uint8(ma >> 8)
-				continue
-			}
-			a := 0xffff - ma
-			pix[i] = uint8(uint16((d*0x101*a+0xffff*ma)/0xffff) >> 8)
-		}
+		drawAlphaRow(pix, mask)
 	}
 }
 
@@ -348,60 +323,13 @@ func blendOne(q []uint8, ma uint32, c color.RGBA64) {
 
 // blend draws c through the mask's alphas over the pixels p, four bytes
 // to an alpha.
-func blend(p []uint8, mask []uint32, c color.RGBA64) {
-	sr, sg, sb, sa := uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
-	for i, ma := range mask {
-		if ma == 0 {
-			continue
-		}
-		q := p[4*i : 4*i+4 : 4*i+4]
-		if ma == 0xffff && sa == 0xffff {
-			q[0], q[1], q[2], q[3] = uint8(sr>>8), uint8(sg>>8), uint8(sb>>8), 0xff
-			continue
-		}
-		a := 0xffff - (sa * ma / 0xffff)
-		q[0] = uint8(uint16((uint32(q[0])*0x101*a+sr*ma)/0xffff) >> 8)
-		q[1] = uint8(uint16((uint32(q[1])*0x101*a+sg*ma)/0xffff) >> 8)
-		q[2] = uint8(uint16((uint32(q[2])*0x101*a+sb*ma)/0xffff) >> 8)
-		q[3] = uint8(uint16((uint32(q[3])*0x101*a+sa*ma)/0xffff) >> 8)
-	}
+func blend(p []uint8, mask []uint16, c color.RGBA64) {
+	blendRow(p, mask, c)
 }
 
 // blendMasked draws c through mask modulated by alphaMask over pixels p.
-func blendMasked(p []uint8, mask []uint32, alphaMask []uint8, c color.RGBA64) {
-	cr, cg, cb, ca := uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
-	cr8, cg8, cb8 := uint8(cr>>8), uint8(cg>>8), uint8(cb>>8)
-	for i, ma := range mask {
-		if ma == 0 {
-			continue
-		}
-		am := uint32(alphaMask[i])
-		if am == 0 {
-			continue
-		}
-		q := p[4*i : 4*i+4 : 4*i+4]
-		if am == 255 {
-			if ma == 0xffff && ca == 0xffff {
-				q[0], q[1], q[2], q[3] = cr8, cg8, cb8, 0xff
-				continue
-			}
-			a := 0xffff - (ca * ma / 0xffff)
-			q[0] = uint8(uint16((uint32(q[0])*0x101*a+cr*ma)/0xffff) >> 8)
-			q[1] = uint8(uint16((uint32(q[1])*0x101*a+cg*ma)/0xffff) >> 8)
-			q[2] = uint8(uint16((uint32(q[2])*0x101*a+cb*ma)/0xffff) >> 8)
-			q[3] = uint8(uint16((uint32(q[3])*0x101*a+ca*ma)/0xffff) >> 8)
-			continue
-		}
-		sr := cr * am / 255
-		sg := cg * am / 255
-		sb := cb * am / 255
-		sa := ca * am / 255
-		a := 0xffff - (sa * ma / 0xffff)
-		q[0] = uint8(uint16((uint32(q[0])*0x101*a+sr*ma)/0xffff) >> 8)
-		q[1] = uint8(uint16((uint32(q[1])*0x101*a+sg*ma)/0xffff) >> 8)
-		q[2] = uint8(uint16((uint32(q[2])*0x101*a+sb*ma)/0xffff) >> 8)
-		q[3] = uint8(uint16((uint32(q[3])*0x101*a+sa*ma)/0xffff) >> 8)
-	}
+func blendMasked(p []uint8, mask []uint16, alphaMask []uint8, c color.RGBA64) {
+	blendMaskedRow(p, mask, alphaMask, c)
 }
 
 // Clear cancels any previous accumulated scans

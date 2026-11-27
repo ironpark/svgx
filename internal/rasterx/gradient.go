@@ -271,94 +271,23 @@ func (st *GradTable) colorAt(t float64, seg *int) color.RGBA64 {
 // BlendSpan implements SpanPainter for linear and radial gradients, evaluating
 // the exact per-pixel projection and stop interpolation while avoiding closures,
 // per-pixel blending calls, and redundant stop searches.
-func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint32, alphaMask []uint8, x0, y int) {
+func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint16, alphaMask []uint8, x0, y int) {
 	st := sp.table
 	toGrad := sp.toGrad
 	fy := float64(y) + 0.5
 	fyC := float64(fy * toGrad.C)
 	fyD := float64(fy * toGrad.D)
-	stops := st.stops
-	nStops := len(stops)
-	seg := 1
 	allOpaque := st.allOpaque && st.monotonic
-	spread := st.spread
-	firstR8, firstG8, firstB8 := uint8(st.first.R>>8), uint8(st.first.G>>8), uint8(st.first.B>>8)
-	lastR8, lastG8, lastB8 := uint8(st.last.R>>8), uint8(st.last.G>>8), uint8(st.last.B>>8)
-	s0Off := stops[0].offset
-	sLastOff := stops[nStops-1].offset
+	seg := 1
 
 	switch sp.kind {
 	case gradSpanLinear:
-		dx, dy, d := sp.dx, sp.dy, sp.d
-		p1x, p1y := sp.p1x, sp.p1y
 		if alphaMask == nil && allOpaque {
-			s1, s2 := &stops[0], &stops[1]
-			off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-			r1, g1, b1 := s1.rf, s1.gf, s1.bf
-			r2, g2, b2 := s2.rf, s2.gf, s2.bf
-			for i, ma := range mask {
-				if ma == 0 {
-					continue
-				}
-				fx := float64(x0+i) + 0.5
-				gx := (float64(fx*toGrad.A) + fyC) + toGrad.E
-				gy := (float64(fx*toGrad.B) + fyD) + toGrad.F
-				t := (float64(dx*(gx-p1x)) + float64(dy*(gy-p1y))) / d
-				var r8, g8, b8 uint8
-				switch spread {
-				case RepeatSpread:
-					t -= math.Floor(t)
-				case ReflectSpread:
-					if t -= float64(2 * math.Floor(t/2)); t > 1 {
-						t = 2 - t
-					}
-				default:
-					if t >= 1 {
-						r8, g8, b8 = lastR8, lastG8, lastB8
-						goto writeLinear
-					}
-					if t <= 0 {
-						r8, g8, b8 = firstR8, firstG8, firstB8
-						goto writeLinear
-					}
-				}
-				if !(t > s0Off) {
-					r8, g8, b8 = firstR8, firstG8, firstB8
-				} else if t > sLastOff {
-					r8, g8, b8 = lastR8, lastG8, lastB8
-				} else {
-					if !(t > off1) || t > off2 {
-						for seg > 1 && !(t > stops[seg-1].offset) {
-							seg--
-						}
-						for seg < nStops-1 && t > stops[seg].offset {
-							seg++
-						}
-						s1, s2 = &stops[seg-1], &stops[seg]
-						off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-						r1, g1, b1 = s1.rf, s1.gf, s1.bf
-						r2, g2, b2 = s2.rf, s2.gf, s2.bf
-					}
-					tp := (t - off1) / span
-					om := 1 - tp
-					r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-					g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-					b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
-				}
-			writeLinear:
-				q := pix[4*i : 4*i+4 : 4*i+4]
-				if ma == 0xffff {
-					q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-					continue
-				}
-				a := 0xffff - ma
-				q[0] = uint8(uint16((uint32(q[0])*0x101*a+uint32(r8)*0x101*ma)/0xffff) >> 8)
-				q[1] = uint8(uint16((uint32(q[1])*0x101*a+uint32(g8)*0x101*ma)/0xffff) >> 8)
-				q[2] = uint8(uint16((uint32(q[2])*0x101*a+uint32(b8)*0x101*ma)/0xffff) >> 8)
-				q[3] = uint8(uint16((uint32(q[3])*0x101*a+0xffff*ma)/0xffff) >> 8)
-			}
+			gradLinearOpaqueRow(sp, pix, mask, x0, fyC, fyD)
 			return
 		}
+		dx, dy, d := sp.dx, sp.dy, sp.d
+		p1x, p1y := sp.p1x, sp.p1y
 		for i, ma := range mask {
 			if ma == 0 {
 				continue
@@ -383,80 +312,16 @@ func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint32, alphaMask []uint8, x0,
 					A: uint16(uint32(c.A) * am / 255),
 				}
 			}
-			blendOne(pix[4*i:4*i+4:4*i+4], ma, c)
+			blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
 		}
 
 	case gradSpanRadialCentered:
-		cx, cy := sp.cx, sp.cy
-		r2 := sp.r * sp.r
 		if alphaMask == nil && allOpaque {
-			s1, s2 := &stops[0], &stops[1]
-			off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-			r1, g1, b1 := s1.rf, s1.gf, s1.bf
-			r2c, g2c, b2c := s2.rf, s2.gf, s2.bf
-			for i, ma := range mask {
-				if ma == 0 {
-					continue
-				}
-				fx := float64(x0+i) + 0.5
-				dx := ((float64(fx*toGrad.A) + fyC) + toGrad.E) - cx
-				dy := ((float64(fx*toGrad.B) + fyD) + toGrad.F) - cy
-				t := math.Sqrt(float64(dx*dx/r2) + float64((dy*dy)/r2))
-				var r8, g8, b8 uint8
-				switch spread {
-				case RepeatSpread:
-					t -= math.Floor(t)
-				case ReflectSpread:
-					if t -= float64(2 * math.Floor(t/2)); t > 1 {
-						t = 2 - t
-					}
-				default:
-					if t >= 1 {
-						r8, g8, b8 = lastR8, lastG8, lastB8
-						goto writeCentered
-					}
-					if t <= 0 {
-						r8, g8, b8 = firstR8, firstG8, firstB8
-						goto writeCentered
-					}
-				}
-				if !(t > s0Off) {
-					r8, g8, b8 = firstR8, firstG8, firstB8
-				} else if t > sLastOff {
-					r8, g8, b8 = lastR8, lastG8, lastB8
-				} else {
-					if !(t > off1) || t > off2 {
-						for seg > 1 && !(t > stops[seg-1].offset) {
-							seg--
-						}
-						for seg < nStops-1 && t > stops[seg].offset {
-							seg++
-						}
-						s1, s2 = &stops[seg-1], &stops[seg]
-						off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-						r1, g1, b1 = s1.rf, s1.gf, s1.bf
-						r2c, g2c, b2c = s2.rf, s2.gf, s2.bf
-					}
-					tp := (t - off1) / span
-					om := 1 - tp
-					r8 = uint8((float64(r1*om) + float64(r2c*tp)) / 256)
-					g8 = uint8((float64(g1*om) + float64(g2c*tp)) / 256)
-					b8 = uint8((float64(b1*om) + float64(b2c*tp)) / 256)
-				}
-			writeCentered:
-				q := pix[4*i : 4*i+4 : 4*i+4]
-				if ma == 0xffff {
-					q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-					continue
-				}
-				a := 0xffff - ma
-				q[0] = uint8(uint16((uint32(q[0])*0x101*a+uint32(r8)*0x101*ma)/0xffff) >> 8)
-				q[1] = uint8(uint16((uint32(q[1])*0x101*a+uint32(g8)*0x101*ma)/0xffff) >> 8)
-				q[2] = uint8(uint16((uint32(q[2])*0x101*a+uint32(b8)*0x101*ma)/0xffff) >> 8)
-				q[3] = uint8(uint16((uint32(q[3])*0x101*a+0xffff*ma)/0xffff) >> 8)
-			}
+			gradRadialCenteredOpaqueRow(sp, pix, mask, x0, fyC, fyD)
 			return
 		}
+		cx, cy := sp.cx, sp.cy
+		r2 := sp.r * sp.r
 		for i, ma := range mask {
 			if ma == 0 {
 				continue
@@ -481,87 +346,16 @@ func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint32, alphaMask []uint8, x0,
 					A: uint16(uint32(c.A) * am / 255),
 				}
 			}
-			blendOne(pix[4*i:4*i+4:4*i+4], ma, c)
+			blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
 		}
 
 	case gradSpanRadialFocal:
-		fxp, fyp, r := sp.fx, sp.fy, sp.r
-		gx, gy, den := sp.gx, sp.gy, sp.den
 		if alphaMask == nil && allOpaque {
-			s1, s2 := &stops[0], &stops[1]
-			off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-			r1, g1, b1 := s1.rf, s1.gf, s1.bf
-			r2, g2, b2 := s2.rf, s2.gf, s2.bf
-			for i, ma := range mask {
-				if ma == 0 {
-					continue
-				}
-				fx := float64(x0+i) + 0.5
-				px := (float64(fx*toGrad.A) + fyC) + toGrad.E
-				py := (float64(fx*toGrad.B) + fyD) + toGrad.F
-				dx, dy := px/r-fxp, py/r-fyp
-				gd := float64(gx*dx) + float64(gy*dy)
-				dd := float64(dx*dx) + float64(dy*dy)
-				t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
-				var r8, g8, b8 uint8
-				if dd < float64(epsilonF*t)*t {
-					r8, g8, b8 = lastR8, lastG8, lastB8
-				} else {
-					switch spread {
-					case RepeatSpread:
-						t -= math.Floor(t)
-					case ReflectSpread:
-						if t -= float64(2 * math.Floor(t/2)); t > 1 {
-							t = 2 - t
-						}
-					default:
-						if t >= 1 {
-							r8, g8, b8 = lastR8, lastG8, lastB8
-							goto writeFocal
-						}
-						if t <= 0 {
-							r8, g8, b8 = firstR8, firstG8, firstB8
-							goto writeFocal
-						}
-					}
-					if !(t > s0Off) {
-						r8, g8, b8 = firstR8, firstG8, firstB8
-					} else if t > sLastOff {
-						r8, g8, b8 = lastR8, lastG8, lastB8
-					} else {
-						if !(t > off1) || t > off2 {
-							for seg > 1 && !(t > stops[seg-1].offset) {
-								seg--
-							}
-							for seg < nStops-1 && t > stops[seg].offset {
-								seg++
-							}
-							s1, s2 = &stops[seg-1], &stops[seg]
-							off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-							r1, g1, b1 = s1.rf, s1.gf, s1.bf
-							r2, g2, b2 = s2.rf, s2.gf, s2.bf
-						}
-						tp := (t - off1) / span
-						om := 1 - tp
-						r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-						g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-						b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
-					}
-				}
-			writeFocal:
-				q := pix[4*i : 4*i+4 : 4*i+4]
-				if ma == 0xffff {
-					q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-					continue
-				}
-				a := 0xffff - ma
-				q[0] = uint8(uint16((uint32(q[0])*0x101*a+uint32(r8)*0x101*ma)/0xffff) >> 8)
-				q[1] = uint8(uint16((uint32(q[1])*0x101*a+uint32(g8)*0x101*ma)/0xffff) >> 8)
-				q[2] = uint8(uint16((uint32(q[2])*0x101*a+uint32(b8)*0x101*ma)/0xffff) >> 8)
-				q[3] = uint8(uint16((uint32(q[3])*0x101*a+0xffff*ma)/0xffff) >> 8)
-			}
+			gradRadialFocalOpaqueRow(sp, pix, mask, x0, fyC, fyD)
 			return
 		}
+		fxp, fyp, r := sp.fx, sp.fy, sp.r
+		gx, gy, den := sp.gx, sp.gy, sp.den
 		for i, ma := range mask {
 			if ma == 0 {
 				continue
@@ -594,7 +388,7 @@ func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint32, alphaMask []uint8, x0,
 					A: uint16(uint32(c.A) * am / 255),
 				}
 			}
-			blendOne(pix[4*i:4*i+4:4*i+4], ma, c)
+			blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
 		}
 	}
 }

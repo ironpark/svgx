@@ -27,7 +27,7 @@ type rasterizer struct {
 	evenOdd bool // fill by the even-odd rule, not the non-zero one
 	win     image.Rectangle
 	cells   []float32 // the window's rows, win.Dx()+1 cells each
-	alphas  []uint32  // a row's mask
+	alphas  []uint16  // a row's mask
 }
 
 // reset clears the window win, filled by the even-odd rule or not.
@@ -38,7 +38,7 @@ func (z *rasterizer) reset(win image.Rectangle, evenOdd bool) {
 	z.alphas = grow(z.alphas, win.Dx())
 }
 
-func grow[T float32 | uint32](s []T, n int) []T {
+func grow[T float32 | uint16](s []T, n int) []T {
 	if n > cap(s) {
 		return make([]T, n)
 	}
@@ -163,28 +163,13 @@ const almost65536 = 255.99998 * 256
 // of its coverage, a running sum of signed areas. The non-zero rule
 // clamps it to 1; the even-odd rule folds it modulo 2: covered twice over
 // is not covered, one and a half times is half.
-func (z *rasterizer) rowAlphas(y int) []uint32 {
+func (z *rasterizer) rowAlphas(y int) []uint16 {
 	out := z.alphas
 	cells := z.row(int32(y))[:len(out)]
-	// A cell of 0, as most are inside a shape and out of it, leaves the
-	// sum, and so the alpha, as it was.
-	acc, a := float32(0), uint32(0)
 	if z.evenOdd {
-		for i, v := range cells {
-			if v != 0 {
-				acc += v
-				a = evenOddAlpha(acc)
-			}
-			out[i] = a
-		}
-		return out
-	}
-	for i, v := range cells {
-		if v != 0 {
-			acc += v
-			a = uint32(almost65536 * min(abs(acc), 1))
-		}
-		out[i] = a
+		rowAlphasEvenOdd(cells, out)
+	} else {
+		rowAlphasNonZero(cells, out)
 	}
 	return out
 }
@@ -193,13 +178,13 @@ func (z *rasterizer) rowAlphas(y int) []uint32 {
 func abs(x float32) float32 { return math.Float32frombits(math.Float32bits(x) &^ (1 << 31)) }
 
 // evenOddAlpha is the mask of coverage acc by the even-odd rule.
-func evenOddAlpha(acc float32) uint32 {
+func evenOddAlpha(acc float32) uint16 {
 	a := abs(acc)
 	if a > 1 {
-		a -= 2 * float32(int32(a/2)) // exact: a/2 and its whole part are
+		a -= float32(2 * float32(int32(a/2))) // exact: a/2 and its whole part are
 		if a > 1 {
 			a = 2 - a
 		}
 	}
-	return uint32(almost65536 * a)
+	return uint16(almost65536 * a)
 }

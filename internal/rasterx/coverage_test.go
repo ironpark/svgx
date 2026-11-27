@@ -91,7 +91,7 @@ func coverageError(size image.Point, p [][2]float64, evenOdd bool) (worst float6
 			x := win.Min.X + i
 			exact := pixelCoverage(p, float64(x), float64(y))
 			if d := math.Abs(float64(a)/0xffff - exact); d > worst {
-				worst, at, got, want = d, image.Pt(x, y), a, exact
+				worst, at, got, want = d, image.Pt(x, y), uint32(a), exact
 			}
 		}
 	}
