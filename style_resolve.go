@@ -37,7 +37,9 @@ const (
 	pbDisplay
 	pbVisibility
 	pbClipPath
+	pbClipPathInherit
 	pbMask
+	pbMaskInherit
 	pbMarkerStart
 	pbMarkerMid
 	pbMarkerEnd
@@ -492,38 +494,64 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.ensureExtra().tbox = tb
 		}
 	case "clip-path":
-		if strings.EqualFold(v, "none") {
-			p.bits &^= pbClipPath
+		if strings.EqualFold(v, "inherit") {
+			p.bits = (p.bits &^ pbClipPath) | pbClipPathInherit
+			if p.extra != nil {
+				p.extra.clipID = ""
+			}
+		} else if strings.EqualFold(v, "none") {
+			p.bits &^= pbClipPath | pbClipPathInherit
 			if p.extra != nil {
 				p.extra.clipID = ""
 			}
 		} else if id := urlID(v); id != "" {
-			p.bits |= pbClipPath
+			p.bits = (p.bits &^ pbClipPathInherit) | pbClipPath
 			p.ensureExtra().clipID = id
 		}
 	case "mask":
-		if strings.EqualFold(v, "none") {
-			p.bits &^= pbMask
+		if strings.EqualFold(v, "inherit") {
+			p.bits = (p.bits &^ pbMask) | pbMaskInherit
+			if p.extra != nil {
+				p.extra.maskID = ""
+			}
+		} else if strings.EqualFold(v, "none") {
+			p.bits &^= pbMask | pbMaskInherit
 			if p.extra != nil {
 				p.extra.maskID = ""
 			}
 		} else if id := urlID(v); id != "" {
-			p.bits |= pbMask
+			p.bits = (p.bits &^ pbMaskInherit) | pbMask
 			p.ensureExtra().maskID = id
 		}
 	case "marker-start":
-		p.bits |= pbMarkerStart
-		p.ensureExtra().markers[0] = urlID(v)
+		if strings.EqualFold(v, "inherit") {
+			p.bits &^= pbMarkerStart
+		} else {
+			p.bits |= pbMarkerStart
+			p.ensureExtra().markers[0] = urlID(v)
+		}
 	case "marker-mid":
-		p.bits |= pbMarkerMid
-		p.ensureExtra().markers[1] = urlID(v)
+		if strings.EqualFold(v, "inherit") {
+			p.bits &^= pbMarkerMid
+		} else {
+			p.bits |= pbMarkerMid
+			p.ensureExtra().markers[1] = urlID(v)
+		}
 	case "marker-end":
-		p.bits |= pbMarkerEnd
-		p.ensureExtra().markers[2] = urlID(v)
+		if strings.EqualFold(v, "inherit") {
+			p.bits &^= pbMarkerEnd
+		} else {
+			p.bits |= pbMarkerEnd
+			p.ensureExtra().markers[2] = urlID(v)
+		}
 	case "marker":
-		id := urlID(v)
-		p.bits |= pbMarkerStart | pbMarkerMid | pbMarkerEnd
-		p.ensureExtra().markers = [3]string{id, id, id}
+		if strings.EqualFold(v, "inherit") {
+			p.bits &^= pbMarkerStart | pbMarkerMid | pbMarkerEnd
+		} else {
+			id := urlID(v)
+			p.bits |= pbMarkerStart | pbMarkerMid | pbMarkerEnd
+			p.ensureExtra().markers = [3]string{id, id, id}
+		}
 	}
 }
 
@@ -1016,7 +1044,28 @@ func parseBraceAwareClasses(data string) (map[string][]svganim.Decl, bool) {
 		}
 		// Regular rule: selector { declarations }
 		selStart := i
-		for i < n && cleaned[i] != '{' && cleaned[i] != '}' {
+		inQuote := byte(0)
+		for i < n {
+			ch := cleaned[i]
+			if inQuote != 0 {
+				if ch == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if ch == inQuote {
+					inQuote = 0
+				}
+				i++
+				continue
+			}
+			if ch == '"' || ch == '\'' {
+				inQuote = ch
+				i++
+				continue
+			}
+			if ch == '{' || ch == '}' {
+				break
+			}
 			i++
 		}
 		if i >= n || cleaned[i] != '{' {

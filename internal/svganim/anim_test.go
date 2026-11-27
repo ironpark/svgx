@@ -115,7 +115,20 @@ func TestPropByNameAndSMILTag(t *testing.T) {
 		"display":           PropDisplay,
 		"offset":            PropNone, // reserved
 		"stop-color":        PropNone, // reserved
-		"xlink:href":        PropNone,
+		"href":              PropHref,
+		"xlink:href":        PropHref,
+		"marker-start":      PropMarkerStart,
+		"marker-mid":        PropMarkerMid,
+		"marker-end":        PropMarkerEnd,
+		"marker":            PropMarker,
+		"refX":              PropRefX,
+		"refY":              PropRefY,
+		"markerWidth":       PropMarkerWidth,
+		"markerHeight":      PropMarkerHeight,
+		"orient":            PropOrient,
+		"markerUnits":       PropMarkerUnits,
+		"viewBox":           PropViewBox,
+		"viewbox":           PropNone, // camelCase SVG attribute is case-sensitive
 		"unknown":           PropNone,
 	}
 	for name, want := range cases {
@@ -639,7 +652,7 @@ func TestCSSCascadeAndClassDecls(t *testing.T) {
 	g > path.a.b { fill: blue; }
 	#hero { fill: orange; }
 	.a { fill: yellow !important; }
-	.a:hover, .b[data-x="1"], .a + .b { fill: black; }
+	.a:hover, .a ~ .b, .a + .b { fill: black; }
 	`
 
 	b := NewBuilder()

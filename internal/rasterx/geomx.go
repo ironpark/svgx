@@ -309,11 +309,12 @@ func RadCurvature(p0, p1, p2 fixed.Point26_6, dm fixed.Int52_12) fixed.Int26_6 {
 		return 0
 	}
 	h := a.Sub(b.Mul(fixed.Int26_6((abdot << 6) / bbdot))) // h is the vector rejection of a onto b
-	lenH := Length(h)
+	hx, hy := float64(h.X), float64(h.Y)
+	lenH := fixed.Int52_12(math.Sqrt(float64(hx*hx) + float64(hy*hy)))
 	if lenH == 0 { // points are co-linear
 		return 0
 	}
-	radCurve := fixed.Int26_6((DotProd(a, a) * dm / fixed.Int52_12(lenH<<6)) >> 6)
+	radCurve := fixed.Int26_6((DotProd(a, a) * dm / (lenH << 6)) >> 6)
 	if int64(a.X)*int64(b.Y) > int64(b.X)*int64(a.Y) { // xprod sign
 		return radCurve
 	}

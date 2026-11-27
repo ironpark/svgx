@@ -13,6 +13,8 @@ import (
 	"github.com/ironpark/svgx/internal/rasterx"
 )
 
+var errUnresolvedUse = errors.New("href ID in use statement was not found in saved defs")
+
 // svgFunc defines function interface to use as drawing implementation.
 type svgFunc func(c *iconCursor, attrs []xml.Attr) error
 
@@ -293,14 +295,20 @@ var (
 	}
 	useF svgFunc = func(c *iconCursor, attrs []xml.Attr) error {
 		var (
-			href string
-			x, y float64
-			err  error
+			href          string
+			hasUnprefixed bool
+			x, y          float64
+			err           error
 		)
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "href":
-				href = attr.Value
+				if attr.Name.Space == "" {
+					href = attr.Value
+					hasUnprefixed = true
+				} else if !hasUnprefixed {
+					href = attr.Value
+				}
 			case "x":
 				x, err = parseFloat(attr.Value, 64)
 			case "y":
@@ -325,7 +333,8 @@ var (
 		}
 		defs, ok := c.icon.Defs[id]
 		if !ok {
-			return errors.New("href ID in use statement was not found in saved defs")
+			c.sawUnresolvedUse = true
+			return errUnresolvedUse
 		}
 		c.useStack = append(c.useStack, id)
 		defer func() {
@@ -374,7 +383,11 @@ func (c *iconCursor) expandDefs(defs []definition) error {
 				return ErrExpansionLimit
 			}
 			if err := df(c, def.Attrs); err != nil {
-				return err
+				if errors.Is(err, errUnresolvedUse) {
+					c.sawUnresolvedUse = true
+				} else {
+					return err
+				}
 			}
 			if err := c.addPath(def.Tag); err != nil {
 				return err

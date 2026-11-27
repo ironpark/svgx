@@ -161,6 +161,10 @@ func (r *Dasher) Clear() {
 	if r.drawState == nil {
 		r.ownDrawState.count = 0
 	}
+	r.dashPlace = 0
+	r.deltaDash = 0
+	r.dashIsGap = false
+	r.firstDashIsGap = false
 	r.inDutyFallback = false
 	r.fallbackPts = r.fallbackPts[:0]
 	r.Stroker.Clear()
@@ -452,6 +456,15 @@ func (r *Dasher) skipDashesBefore(nlt, rem, limit int64) (int64, int64, bool) {
 // lineF overides stroker lineF to modify the the call as below
 // while performing the join in a dashed stroke.
 func (r *Dasher) lineF(b fixed.Point26_6) {
+	if len(r.Dashes) == 0 {
+		r.Stroker.lineF(b)
+		return
+	}
+	if r.dashPlace < 0 || r.dashPlace >= len(r.Dashes) {
+		r.dashPlace = 0
+		r.deltaDash = 0
+		r.dashIsGap = false
+	}
 	var bnorm fixed.Point26_6
 	a := r.a // Copy local a since r.a is going to change during stroke operation
 	ba := b.Sub(a)
@@ -592,6 +605,10 @@ func (r *Dasher) SetStroke(width, miterLimit fixed.Int26_6, capL, capT CapFunc, 
 	if r.drawState == nil {
 		r.ownDrawState.count = 0
 	}
+	r.dashPlace = 0
+	r.deltaDash = 0
+	r.dashIsGap = false
+	r.firstDashIsGap = false
 	r.dashCycle = 0
 	r.dashTotalF = 0
 	r.dashOnF = 0

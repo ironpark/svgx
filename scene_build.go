@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ironpark/svgx/internal/rasterx"
 	"github.com/ironpark/svgx/internal/svganim"
 )
 
@@ -46,10 +47,22 @@ func (b *sceneBuilder) inDefs() bool {
 func (b *sceneBuilder) startElement(se xml.StartElement) svganim.ElemID {
 	tag := se.Name.Local
 	parent := b.currentElem()
+	attrs := slices.Clone(se.Attr)
+	eid := b.appendElement(tag, attrs, parent, nil)
+	b.stack = append(b.stack, eid)
+	if tag == "defs" {
+		b.defsDepth++
+	}
+	return eid
+}
 
+// appendElement appends a single element under parent (which must be -1 or < len(elems))
+// and populates all scene indices (byID, idOrder, clips, clipSpecs, maskSpecs, markers, markerSpecs).
+// If precompiledPath is non-nil and tag == "path", it is reused instead of re-compiling the `d` attribute.
+// Shared by XML parsing and binary v3 decoding.
+func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svganim.ElemID, precompiledPath rasterx.Path) svganim.ElemID {
 	var id string
 	var classes []string
-	attrs := slices.Clone(se.Attr)
 	for _, a := range attrs {
 		switch a.Name.Local {
 		case "id":
@@ -84,7 +97,20 @@ func (b *sceneBuilder) startElement(se xml.StartElement) svganim.ElemID {
 		}
 	}
 
-	geom, path := parseGeometry(tag, attrs)
+	var geom geometry
+	var path rasterx.Path
+	if tag == "path" && precompiledPath != nil {
+		geom.kind = geomPath
+		for _, a := range attrs {
+			if a.Name.Local == "d" {
+				geom.d = a.Value
+				break
+			}
+		}
+		path = precompiledPath
+	} else {
+		geom, path = parseGeometry(tag, attrs)
+	}
 	var geomPtr *geometry
 	if geom.kind != geomNone {
 		gp := geom
@@ -107,6 +133,23 @@ func (b *sceneBuilder) startElement(se xml.StartElement) svganim.ElemID {
 	} else {
 		b.sc.roots = append(b.sc.roots, eid)
 	}
+	switch tag {
+	case "clipPath":
+		if b.sc.clipSpecs == nil {
+			b.sc.clipSpecs = make(map[svganim.ElemID]parsedClipPath, 4)
+		}
+		b.sc.clipSpecs[eid] = parseClipPathAttrs(attrs)
+	case "mask":
+		if b.sc.maskSpecs == nil {
+			b.sc.maskSpecs = make(map[svganim.ElemID]parsedMask, 4)
+		}
+		b.sc.maskSpecs[eid] = parseMaskAttrs(attrs)
+	case "marker":
+		if b.sc.markerSpecs == nil {
+			b.sc.markerSpecs = make(map[svganim.ElemID]parsedMarker, 4)
+		}
+		b.sc.markerSpecs[eid] = parseMarkerAttrs(attrs)
+	}
 	if id != "" {
 		if _, exists := b.sc.byID[id]; !exists {
 			b.sc.idOrder = append(b.sc.idOrder, id)
@@ -117,21 +160,21 @@ func (b *sceneBuilder) startElement(se xml.StartElement) svganim.ElemID {
 			b.sc.clips[id] = eid
 		case "marker":
 			b.sc.markers[id] = eid
-			if b.sc.markerSpecs == nil {
-				b.sc.markerSpecs = make(map[svganim.ElemID]parsedMarker, 4)
-			}
-			b.sc.markerSpecs[eid] = parseMarkerAttrs(attrs)
 		}
 	}
 	if kind == kindRendered && tag != "svg" {
 		b.sawRenderedElem = true
 	}
-
-	b.stack = append(b.stack, eid)
-	if tag == "defs" {
-		b.defsDepth++
-	}
 	return eid
+}
+
+func (b *sceneBuilder) addSMIL(se xml.StartElement, parent svganim.ElemID, inDefs bool) {
+	b.sc.rawSMIL = append(b.sc.rawSMIL, smilRecord{
+		tag:    se.Name.Local,
+		attrs:  slices.Clone(se.Attr),
+		parent: parent,
+		inDefs: inDefs,
+	})
 }
 
 func (b *sceneBuilder) endElement(se xml.EndElement) {
@@ -146,6 +189,9 @@ func (b *sceneBuilder) endElement(se xml.EndElement) {
 }
 
 func (b *sceneBuilder) addStylesheet(text string) {
+	if text != "" {
+		b.sc.rawStyles = append(b.sc.rawStyles, text)
+	}
 	if b.sawRenderedElem {
 		b.sawLateStyle = true
 	}
@@ -164,7 +210,7 @@ func (b *sceneBuilder) addStylesheet(text string) {
 	}
 }
 
-func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
+func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool) *scene {
 	sc := b.sc
 	sc.grads = sc.icon.Grads
 	if animBuilder != nil {
@@ -180,7 +226,7 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 		}
 		resolveElementStylePatch(sc, svganim.ElemID(i), b.fallbackClasses)
 	}
-	if !sc.hasStaticSceneOnly && sc.hasReachableNestedClipOrMask() {
+	if !sc.hasStaticSceneOnly && sc.hasReachableSceneOnlyFeatures(sawUnresolvedUse) {
 		sc.hasStaticSceneOnly = true
 	}
 	if sc.icon.usesCurrentColor {
@@ -199,48 +245,63 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 	return sc
 }
 
-// hasReachableNestedClipOrMask reports whether any <clipPath> or <mask>
-// reachable from rendered content contains a descendant with its own
-// clip-path, mask, or <use> reference. Unreferenced resources in <defs> are
-// ignored so plain documents keep their binary form.
-func (sc *scene) hasReachableNestedClipOrMask() bool {
-	if len(sc.clips) == 0 {
-		return false
-	}
-	var nestedDefs map[svganim.ElemID]bool
-	var hasNestedContent func(eid svganim.ElemID) bool
-	hasNestedContent = func(eid svganim.ElemID) bool {
-		e := &sc.elems[eid]
-		if sp := e.spec; sp != nil && sp.extra != nil &&
-			((sp.bits&pbClipPath != 0 && sp.extra.clipID != "") || (sp.bits&pbMask != 0 && sp.extra.maskID != "")) {
+// hasReachableSceneOnlyFeatures reports whether any element reachable from
+// rendered content uses features that require the scene evaluator in static
+// Draw:
+//   - multi-shape, nested, forward-referenced, or objectBoundingBox <clipPath>
+//   - any <mask> (explicit region, objectBoundingBox, isolated group masking)
+//   - explicit clip-path="inherit" or mask="inherit"
+//   - isolated container groups (<g>, <svg>, <use>) with opacity < 1 or mask
+//   - forward-referenced or non-<defs> <use>, or <use> unresolved during legacy parse
+//   - forward-referenced <marker>
+//
+// Unreferenced resources in <defs> are ignored so plain documents keep their v1/v2 binary form.
+func (sc *scene) hasReachableSceneOnlyFeatures(sawUnresolvedUse bool) bool {
+	// Pre-classify <clipPath> definitions that cannot use the single-shape legacy clip fast path.
+	complexClip := func(defID svganim.ElemID) bool {
+		def := &sc.elems[defID]
+		if sc.clipSpecs[defID].units == unitsObjectBoundingBox {
 			return true
 		}
-		if e.geom != nil && e.geom.kind == geomUse {
-			return true
+		if sp := def.spec; sp != nil {
+			if sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit) != 0 {
+				return true
+			}
 		}
-		for _, cid := range e.children {
-			if hasNestedContent(cid) {
+		shapes := 0
+		var inspect func(eid svganim.ElemID) bool
+		inspect = func(eid svganim.ElemID) bool {
+			e := &sc.elems[eid]
+			if sp := e.spec; sp != nil &&
+				(sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit) != 0) {
+				return true
+			}
+			if e.geom != nil {
+				if e.geom.kind == geomUse {
+					return true
+				}
+				if e.geom.kind != geomNone {
+					shapes++
+					if shapes > 1 {
+						return true
+					}
+				}
+			}
+			for _, cid := range e.children {
+				if inspect(cid) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, cid := range def.children {
+			if inspect(cid) {
 				return true
 			}
 		}
 		return false
 	}
-	for _, defID := range sc.clips {
-		for _, cid := range sc.elems[defID].children {
-			if hasNestedContent(cid) {
-				if nestedDefs == nil {
-					nestedDefs = make(map[svganim.ElemID]bool, 4)
-				}
-				nestedDefs[defID] = true
-				break
-			}
-		}
-	}
-	if len(nestedDefs) == 0 {
-		return false
-	}
 
-	// Traverse reachable elements from roots, visiting each ElemID at most once.
 	visited := make([]bool, len(sc.elems))
 	var queue []svganim.ElemID
 	enqueue := func(id svganim.ElemID) {
@@ -255,33 +316,48 @@ func (sc *scene) hasReachableNestedClipOrMask() bool {
 	for len(queue) > 0 {
 		eid := queue[0]
 		queue = queue[1:]
-		if nestedDefs[eid] {
-			return true
-		}
 		e := &sc.elems[eid]
-		if sp := e.spec; sp != nil && sp.extra != nil {
-			ex := sp.extra
-			if sp.bits&pbClipPath != 0 && ex.clipID != "" {
-				if cElem, ok := sc.clips[ex.clipID]; ok {
-					enqueue(cElem)
-				}
+		isContainer := e.tag == "g" || e.tag == "svg" || e.tag == "marker" || (e.geom != nil && e.geom.kind == geomUse)
+		if sp := e.spec; sp != nil {
+			if sp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
+				return true
 			}
-			if sp.bits&pbMask != 0 && ex.maskID != "" {
-				if mElem, ok := sc.clips[ex.maskID]; ok {
-					enqueue(mElem)
-				}
+			if isContainer && sp.bits&pbOpacity != 0 && sp.opacity < 1 {
+				return true
 			}
-			for _, mid := range ex.markers {
-				if mid != "" {
-					if mElem, ok := sc.markers[mid]; ok {
-						enqueue(mElem)
+			if ex := sp.extra; ex != nil {
+				if sp.bits&pbMask != 0 && ex.maskID != "" {
+					if mElem, ok := sc.clips[ex.maskID]; ok && sc.elems[mElem].tag == "mask" {
+						return true
+					}
+				}
+				if sp.bits&pbClipPath != 0 && ex.clipID != "" {
+					if cElem, ok := sc.clips[ex.clipID]; ok && sc.elems[cElem].tag == "clipPath" {
+						if e.tag == "marker" || cElem > eid || complexClip(cElem) {
+							return true
+						}
+						enqueue(cElem)
+					}
+				}
+				for _, mid := range ex.markers {
+					if mid != "" {
+						if mElem, ok := sc.markers[mid]; ok {
+							if mElem > eid {
+								return true
+							}
+							enqueue(mElem)
+						}
 					}
 				}
 			}
 		}
 		if e.geom != nil && e.geom.kind == geomUse && strings.HasPrefix(e.geom.href, "#") {
 			if targets := sc.byID[e.geom.href[1:]]; len(targets) > 0 {
-				enqueue(targets[0])
+				target := targets[0]
+				if sawUnresolvedUse || target > eid || sc.elems[target].kind != kindDefs {
+					return true
+				}
+				enqueue(target)
 			}
 		}
 		for _, cid := range e.children {

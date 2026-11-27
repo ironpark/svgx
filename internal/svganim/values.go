@@ -98,6 +98,30 @@ func lookupPropName(s string) PropID {
 		return PropPoints
 	case "d":
 		return PropD
+	case "href", "xlink:href":
+		return PropHref
+	case "marker-start":
+		return PropMarkerStart
+	case "marker-mid":
+		return PropMarkerMid
+	case "marker-end":
+		return PropMarkerEnd
+	case "marker":
+		return PropMarker
+	case "refX":
+		return PropRefX
+	case "refY":
+		return PropRefY
+	case "markerWidth":
+		return PropMarkerWidth
+	case "markerHeight":
+		return PropMarkerHeight
+	case "orient":
+		return PropOrient
+	case "markerUnits":
+		return PropMarkerUnits
+	case "viewBox":
+		return PropViewBox
 	default:
 		return PropNone
 	}
@@ -106,7 +130,8 @@ func lookupPropName(s string) PropID {
 func isDiscreteProp(p PropID) bool {
 	switch p {
 	case PropStrokeLinecap, PropStrokeLinejoin, PropFillRule, PropClipRule,
-		PropVisibility, PropDisplay, PropTransformBox, PropD:
+		PropVisibility, PropDisplay, PropTransformBox, PropD,
+		PropHref, PropMarkerStart, PropMarkerMid, PropMarkerEnd, PropMarker, PropMarkerUnits:
 		return true
 	default:
 		return false
@@ -478,7 +503,8 @@ func parseValueImpl(p PropID, raw string, syn Syntax) (Value, error) {
 	case PropStrokeWidth, PropStrokeDashoffset,
 		PropX, PropY, PropWidth, PropHeight,
 		PropRx, PropRy, PropR, PropCx, PropCy,
-		PropX1, PropY1, PropX2, PropY2:
+		PropX1, PropY1, PropX2, PropY2,
+		PropRefX, PropRefY, PropMarkerWidth, PropMarkerHeight:
 		num, unit, err := parseLength(s)
 		if err != nil {
 			return Value{}, err
@@ -558,9 +584,107 @@ func parseValueImpl(p PropID, raw string, syn Syntax) (Value, error) {
 	case PropD:
 		return Value{Kind: ValPathData, Raw: s}, nil
 
+	case PropHref:
+		v := Value{Kind: ValString, Raw: s}
+		if after, ok := strings.CutPrefix(s, "#"); ok {
+			v.URL = after
+		}
+		return v, nil
+
+	case PropMarkerStart, PropMarkerMid, PropMarkerEnd, PropMarker:
+		return parseMarkerRefValue(s)
+
+	case PropOrient:
+		low := strings.ToLower(s)
+		switch low {
+		case "auto", "auto-start-reverse":
+			return Value{Kind: ValKeyword, Keyword: low, Raw: s}, nil
+		default:
+			num, unit, err := parseAngle(s, true)
+			if err != nil {
+				return Value{}, errors.New("invalid orient: " + s)
+			}
+			return Value{Kind: ValAngle, Num: num, Unit: unit, Raw: s}, nil
+		}
+
+	case PropMarkerUnits:
+		switch {
+		case strings.EqualFold(s, "strokeWidth"):
+			return Value{Kind: ValKeyword, Keyword: "strokeWidth", Raw: s}, nil
+		case strings.EqualFold(s, "userSpaceOnUse"):
+			return Value{Kind: ValKeyword, Keyword: "userSpaceOnUse", Raw: s}, nil
+		default:
+			return Value{}, errors.New("invalid markerUnits: " + s)
+		}
+
+	case PropViewBox:
+		return parseViewBox(s)
+
 	default:
 		return Value{}, errors.New("unsupported property")
 	}
+}
+
+func parseMarkerRefValue(s string) (Value, error) {
+	low := strings.ToLower(s)
+	if low == "none" || low == "inherit" {
+		return Value{Kind: ValKeyword, Keyword: low, Raw: s}, nil
+	}
+	if id, ok := extractStrictFragmentURL(s); ok {
+		return Value{Kind: ValURL, URL: id, Raw: s}, nil
+	}
+	return Value{}, errors.New("invalid marker reference: " + s)
+}
+
+func extractStrictFragmentURL(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || !strings.EqualFold(s[:4], "url(") || s[len(s)-1] != ')' {
+		return "", false
+	}
+	inner := strings.TrimSpace(s[4 : len(s)-1])
+	quoted := false
+	if len(inner) >= 2 && ((inner[0] == '"' && inner[len(inner)-1] == '"') || (inner[0] == '\'' && inner[len(inner)-1] == '\'')) {
+		q := inner[0]
+		body := inner[1 : len(inner)-1]
+		for i := 0; i < len(body); i++ {
+			if body[i] == '\\' && i+1 < len(body) {
+				i++
+				continue
+			}
+			if body[i] == q {
+				return "", false
+			}
+		}
+		inner = strings.TrimSpace(body)
+		quoted = true
+	}
+	if !quoted && strings.ContainsAny(inner, " \t\n\r\f()'\"") {
+		return "", false
+	}
+	if !strings.HasPrefix(inner, "#") || len(inner) == 1 {
+		return "", false
+	}
+	return inner[1:], true
+}
+
+func parseViewBox(s string) (Value, error) {
+	parts := splitSpaceOrComma(s)
+	if len(parts) != 4 {
+		return Value{}, errors.New("viewBox requires 4 numbers: " + s)
+	}
+	var nums [4]float64
+	for i, p := range parts {
+		v, err := strconv.ParseFloat(p, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return Value{}, errors.New("invalid viewBox number: " + p)
+		}
+		nums[i] = v
+	}
+	return Value{
+		Kind: ValRect,
+		Rect: Rect{X: nums[0], Y: nums[1], W: nums[2], H: nums[3]},
+		Raw:  s,
+	}, nil
 }
 
 func parsePaintValue(s string) (Value, error) {
@@ -1201,9 +1325,9 @@ func resolvePropLength(val float64, unit UnitKind, p PropID, ctx *EvalCtx) float
 			vp = ctx.Viewport
 		}
 		switch p {
-		case PropX, PropWidth, PropCx, PropRx, PropX1, PropX2:
+		case PropX, PropWidth, PropCx, PropRx, PropX1, PropX2, PropRefX, PropMarkerWidth:
 			return val * 0.01 * vp.W
-		case PropY, PropHeight, PropCy, PropRy, PropY1, PropY2:
+		case PropY, PropHeight, PropCy, PropRy, PropY1, PropY2, PropRefY, PropMarkerHeight:
 			return val * 0.01 * vp.H
 		default:
 			diag := math.Sqrt((vp.W*vp.W + vp.H*vp.H) * 0.5)
@@ -1320,6 +1444,25 @@ func interpolateValues(a, b Value, t float64, p PropID, isCSS bool, ctx *EvalCtx
 	case a.Kind == ValLength && b.Kind == ValNumber:
 		va := resolvePropLength(a.Num, a.Unit, p, ctx)
 		return Value{Kind: ValLength, Num: lerp(va, b.Num, t), Unit: UnitNone}
+
+	case a.Kind == ValAngle && b.Kind == ValAngle:
+		if a.Unit == b.Unit {
+			return Value{Kind: ValAngle, Num: lerp(a.Num, b.Num, t), Unit: a.Unit}
+		}
+		aa := angleToDeg(a.Num, a.Unit)
+		ba := angleToDeg(b.Num, b.Unit)
+		return Value{Kind: ValAngle, Num: lerp(aa, ba, t), Unit: UnitDeg}
+
+	case a.Kind == ValRect && b.Kind == ValRect:
+		return Value{
+			Kind: ValRect,
+			Rect: Rect{
+				X: lerp(a.Rect.X, b.Rect.X, t),
+				Y: lerp(a.Rect.Y, b.Rect.Y, t),
+				W: lerp(a.Rect.W, b.Rect.W, t),
+				H: lerp(a.Rect.H, b.Rect.H, t),
+			},
+		}
 
 	case (a.Kind == ValColor || a.Kind == ValPaint) && (b.Kind == ValColor || b.Kind == ValPaint):
 		ca, okA := resolveConcreteColor(a, ctx)
@@ -1735,6 +1878,10 @@ func zeroValueFor(v Value) Value {
 		return Value{Kind: ValNumber, Num: 0}
 	case ValLength:
 		return Value{Kind: ValLength, Num: 0, Unit: v.Unit}
+	case ValAngle:
+		return Value{Kind: ValAngle, Num: 0, Unit: v.Unit}
+	case ValRect:
+		return Value{Kind: ValRect}
 	case ValColor:
 		return Value{Kind: ValColor, Paint: PaintColor, Color: [4]float64{0, 0, 0, 0}}
 	case ValPaint:
@@ -1777,6 +1924,27 @@ func addValues(base, delta Value, p PropID, ctx *EvalCtx) Value {
 	case base.Kind == ValLength && delta.Kind == ValNumber:
 		vb := resolvePropLength(base.Num, base.Unit, p, ctx)
 		return Value{Kind: ValLength, Num: vb + delta.Num, Unit: UnitNone}
+
+	case base.Kind == ValAngle && delta.Kind == ValAngle:
+		if base.Unit == delta.Unit {
+			return Value{Kind: ValAngle, Num: base.Num + delta.Num, Unit: base.Unit}
+		}
+		return Value{
+			Kind: ValAngle,
+			Num:  angleToDeg(base.Num, base.Unit) + angleToDeg(delta.Num, delta.Unit),
+			Unit: UnitDeg,
+		}
+
+	case base.Kind == ValRect && delta.Kind == ValRect:
+		return Value{
+			Kind: ValRect,
+			Rect: Rect{
+				X: base.Rect.X + delta.Rect.X,
+				Y: base.Rect.Y + delta.Rect.Y,
+				W: base.Rect.W + delta.Rect.W,
+				H: base.Rect.H + delta.Rect.H,
+			},
+		}
 
 	case (base.Kind == ValColor || base.Kind == ValPaint) && (delta.Kind == ValColor || delta.Kind == ValPaint):
 		cb, okB := resolveConcreteColor(base, ctx)
@@ -1836,6 +2004,27 @@ func accumulateValue(cur, last Value, iter int, p PropID, ctx *EvalCtx) Value {
 		vc := resolvePropLength(cur.Num, cur.Unit, p, ctx)
 		vl := resolvePropLength(last.Num, last.Unit, p, ctx)
 		return Value{Kind: ValLength, Num: vc + k*vl, Unit: UnitNone}
+
+	case cur.Kind == ValAngle && last.Kind == ValAngle:
+		if cur.Unit == last.Unit {
+			return Value{Kind: ValAngle, Num: cur.Num + k*last.Num, Unit: cur.Unit}
+		}
+		return Value{
+			Kind: ValAngle,
+			Num:  angleToDeg(cur.Num, cur.Unit) + k*angleToDeg(last.Num, last.Unit),
+			Unit: UnitDeg,
+		}
+
+	case cur.Kind == ValRect && last.Kind == ValRect:
+		return Value{
+			Kind: ValRect,
+			Rect: Rect{
+				X: cur.Rect.X + k*last.Rect.X,
+				Y: cur.Rect.Y + k*last.Rect.Y,
+				W: cur.Rect.W + k*last.Rect.W,
+				H: cur.Rect.H + k*last.Rect.H,
+			},
+		}
 
 	case (cur.Kind == ValColor || cur.Kind == ValPaint) && (last.Kind == ValColor || last.Kind == ValPaint):
 		cc, okC := resolveConcreteColor(cur, ctx)

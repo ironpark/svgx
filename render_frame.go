@@ -54,18 +54,115 @@ func renderFrame(p *painter, fr *frame, clipsBuf *[]clipResult, opacity float64,
 	if p.Scanner.Dest != nil {
 		targetBounds = p.Scanner.Dest.Bounds()
 	}
-	for i := range fr.items {
-		it := &fr.items[i]
-		if !it.visible {
-			continue
+	renderItemRange(p, fr, clips, fr.items, 0, len(fr.items), opacity, t, targetBounds)
+}
+
+// measureItemsBounds runs a bounds-only pass over items[start:end] updating
+// p.Scanner.Touched without rasterizing or charging dash transitions.
+func measureItemsBounds(p *painter, fr *frame, clips []clipResult, items []drawItem, start, end int, t rasterx.Matrix2D, targetBounds image.Rectangle) {
+	for i := start; i < end; i++ {
+		it := &items[i]
+		switch it.kind {
+		case itemGroupBegin:
+			grp := &fr.groups[it.scope]
+			if grp.opacity <= 0 {
+				i = int(grp.endIdx)
+				continue
+			}
+			if grp.scope >= 0 && clips[grp.scope].set && clips[grp.scope].empty {
+				i = int(grp.endIdx)
+				continue
+			}
+		case itemGroupEnd:
+		case itemShape:
+			if !it.visible {
+				continue
+			}
+			var clip clipResult
+			if it.scope >= 0 && clips[it.scope].set {
+				clip = clips[it.scope]
+				if clip.empty {
+					continue
+				}
+			}
+			p.currentColor = it.style.color
+			svgp := svgPath{pathStyle: it.style, Path: it.path}
+			svgp.drawThroughTrim(p, 1, t, clip, it.trim, it.lens)
 		}
-		var clip clipResult
-		if it.scope >= 0 {
-			clip = scopeClip(p, fr, clips, it.scope, t, targetBounds)
+	}
+}
+
+// renderItemRange renders items[start:end] onto p.Scanner.Dest (handling nested
+// isolated groups via p's pooled group buffer stack).
+func renderItemRange(p *painter, fr *frame, clips []clipResult, items []drawItem, start, end int, opacity float64, t rasterx.Matrix2D, targetBounds image.Rectangle) {
+	for i := start; i < end; i++ {
+		it := &items[i]
+		switch it.kind {
+		case itemGroupBegin:
+			grp := &fr.groups[it.scope]
+			endIdx := int(grp.endIdx)
+			effOpacity := grp.opacity * opacity
+			if effOpacity <= 0 {
+				i = endIdx
+				continue
+			}
+			var grpClip clipResult
+			if grp.scope >= 0 {
+				grpClip = scopeClip(p, fr, clips, grp.scope, t, targetBounds)
+				if grpClip.empty {
+					i = endIdx
+					continue
+				}
+			}
+			savedDest := p.Scanner.Dest
+			limitRect := targetBounds
+			if savedDest != nil {
+				limitRect = limitRect.Intersect(savedDest.Rect)
+			}
+			if grpClip.set {
+				limitRect = limitRect.Intersect(grpClip.rect.Add(targetBounds.Min))
+			}
+			if limitRect.Empty() {
+				i = endIdx
+				continue
+			}
+
+			// Measure tight touched window for this group without rasterizing.
+			p.Scanner.Dest = nil
+			p.Scanner.Touched = image.Rectangle{}
+			measureItemsBounds(p, fr, clips, items, i+1, endIdx, t, targetBounds)
+			area := p.Scanner.Touched.Intersect(limitRect)
+			p.Scanner.Dest = savedDest
+			if area.Empty() {
+				i = endIdx
+				continue
+			}
+
+			// Render group subtree into an isolated offscreen RGBA buffer.
+			grpBuf := p.pushGroupBuf(area)
+			p.Scanner.Dest = grpBuf
+			renderItemRange(p, fr, clips, items, i+1, endIdx, 1, t, targetBounds)
+			p.Scanner.Dest = savedDest
+
+			// Composite isolated group once onto savedDest with effOpacity and optional mask.
+			if savedDest != nil {
+				rasterx.CompositeOverAt(savedDest, grpBuf, effOpacity, grpClip.mask, image.Rectangle{}, targetBounds.Min)
+			}
+			p.popGroupBuf()
+			i = endIdx
+		case itemGroupEnd:
+		case itemShape:
+			if !it.visible {
+				continue
+			}
+			var clip clipResult
+			if it.scope >= 0 {
+				clip = scopeClip(p, fr, clips, it.scope, t, targetBounds)
+			}
+			p.currentColor = it.style.color
+			svgp := svgPath{pathStyle: it.style, Path: it.path}
+			svgp.drawThroughTrim(p, opacity, t, clip, it.trim, it.lens)
 		}
-		p.currentColor = it.style.color
-		svgp := svgPath{pathStyle: it.style, Path: it.path}
-		svgp.drawThroughTrim(p, opacity, t, clip, it.trim, it.lens)
 	}
 }
 
@@ -330,7 +427,7 @@ func (s *svgIcon) Bounds(id string, opts *evalOptions) (svganim.Rect, bool) {
 
 	for i := range fr.items {
 		it := &fr.items[i]
-		if it.isMarker {
+		if it.kind != itemShape || it.isMarker {
 			continue
 		}
 		ancs := fr.ancPool[it.ancStart : it.ancStart+it.ancLen]

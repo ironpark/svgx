@@ -10,12 +10,26 @@ import (
 )
 
 // buildIndex partitions every selector by its rightmost simple selector
-// (ID, class, tag, or universal) so DeclsFor tests only candidate rules.
+// (ID, class, exact attribute, tag, attribute, or universal) so DeclsFor tests only candidate rules.
 func (ss *stylesheetImpl) buildIndex() {
 	if ss.indexed {
 		return
 	}
 	ss.indexed = true
+	var attrIdx map[string]int
+	getAttrBucket := func(name string) *attrBucket {
+		if attrIdx == nil {
+			attrIdx = make(map[string]int)
+		}
+		if pos, ok := attrIdx[name]; ok {
+			return &ss.byAttr[pos]
+		}
+		pos := len(ss.byAttr)
+		ss.byAttr = append(ss.byAttr, attrBucket{name: name})
+		attrIdx[name] = pos
+		return &ss.byAttr[pos]
+	}
+
 	for ri := range ss.rules {
 		sels := ss.rules[ri].selectors
 		for si := range sels {
@@ -25,6 +39,20 @@ func (ss *stylesheetImpl) buildIndex() {
 			}
 			rc := parts[len(parts)-1].comp
 			ref := selectorRef{ruleIdx: int32(ri), selIdx: int32(si)}
+
+			// Check for an exact attribute matcher to index with O(1) value lookup.
+			exactIdx := -1
+			for ai, a := range rc.attrs {
+				if a.op == attrExact {
+					if exactIdx < 0 || (rc.attrs[exactIdx].fold && !a.fold) {
+						exactIdx = ai
+						if !a.fold {
+							break
+						}
+					}
+				}
+			}
+
 			switch {
 			case rc.id != "":
 				if ss.byID == nil {
@@ -36,12 +64,30 @@ func (ss *stylesheetImpl) buildIndex() {
 					ss.byClass = make(map[string][]selectorRef)
 				}
 				ss.byClass[rc.classes[0]] = append(ss.byClass[rc.classes[0]], ref)
+			case exactIdx >= 0:
+				a := rc.attrs[exactIdx]
+				b := getAttrBucket(a.name)
+				if a.fold {
+					if b.exactFold == nil {
+						b.exactFold = make(map[string][]selectorRef)
+					}
+					key := asciiLowerString(a.val)
+					b.exactFold[key] = append(b.exactFold[key], ref)
+				} else {
+					if b.exact == nil {
+						b.exact = make(map[string][]selectorRef)
+					}
+					b.exact[a.val] = append(b.exact[a.val], ref)
+				}
 			case rc.tag != "":
 				if ss.byTag == nil {
 					ss.byTag = make(map[string][]selectorRef)
 				}
 				key := strings.ToLower(rc.tag)
 				ss.byTag[key] = append(ss.byTag[key], ref)
+			case len(rc.attrs) > 0:
+				b := getAttrBucket(rc.attrs[0].name)
+				b.other = append(b.other, ref)
 			default:
 				ss.universal = append(ss.universal, ref)
 			}
@@ -143,6 +189,28 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 				}
 			}
 		}
+		if len(ss.byAttr) > 0 {
+			for i := range ss.byAttr {
+				b := &ss.byAttr[i]
+				val, ok := lookupAttr(sv, e, b.name)
+				if !ok {
+					continue
+				}
+				if len(b.exact) > 0 {
+					if refs := b.exact[val]; len(refs) > 0 {
+						testRefs(refs)
+					}
+				}
+				if len(b.exactFold) > 0 {
+					if refs := b.exactFold[asciiLowerString(val)]; len(refs) > 0 {
+						testRefs(refs)
+					}
+				}
+				if len(b.other) > 0 {
+					testRefs(b.other)
+				}
+			}
+		}
 		if len(ss.universal) > 0 {
 			testRefs(ss.universal)
 		}
@@ -217,6 +285,10 @@ func matchSelectorAt(parts []selectorPart, idx int, sv SceneView, e ElemID) bool
 	if !matchCompound(parts[idx].comp, sv, e) {
 		return false
 	}
+	return matchSelectorAncestors(parts, idx, sv, e)
+}
+
+func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemID) bool {
 	if idx == 0 {
 		return true
 	}
@@ -228,10 +300,32 @@ func matchSelectorAt(parts []selectorPart, idx int, sv SceneView, e ElemID) bool
 		}
 		return matchSelectorAt(parts, idx-1, sv, p)
 	case combDescendant:
+		// Group the maximal contiguous combChild run parts[k..idx-1] as a single
+		// fixed-height ancestor block. Since k == 0 or parts[k].comb == combDescendant,
+		// the lowest ancestor where parts[k..idx-1] matches has the largest ancestor
+		// chain above it; if matching parts[:k] above that block fails, no higher
+		// match can succeed. This bounds matching to O(depth * len(parts)) with zero
+		// exponential backtracking on alternating '>' and ' ' combinators.
+		k := idx - 1
+		for k > 0 && parts[k].comb == combChild {
+			k--
+		}
 		for p := sv.Parent(e); p >= 0; p = sv.Parent(p) {
-			if matchSelectorAt(parts, idx-1, sv, p) {
-				return true
+			cur := p
+			matchedRun := true
+			for j := idx - 1; j >= k; j-- {
+				if cur < 0 || !matchCompound(parts[j].comp, sv, cur) {
+					matchedRun = false
+					break
+				}
+				if j > k {
+					cur = sv.Parent(cur)
+				}
 			}
+			if !matchedRun {
+				continue
+			}
+			return matchSelectorAncestors(parts, k, sv, cur)
 		}
 		return false
 	default:
@@ -254,7 +348,190 @@ func matchCompound(c compoundSelector, sv SceneView, e ElemID) bool {
 			}
 		}
 	}
+	for _, attr := range c.attrs {
+		av, ok := lookupAttr(sv, e, attr.name)
+		if !ok || !matchAttr(attr, av) {
+			return false
+		}
+	}
 	return true
+}
+
+func lookupAttr(sv SceneView, e ElemID, name string) (string, bool) {
+	if v, ok := sv.RawAttr(e, name); ok {
+		return v, true
+	}
+	if strings.EqualFold(name, "xlink:href") {
+		if v, ok := sv.RawAttr(e, "href"); ok {
+			return v, true
+		}
+	} else if name == "href" {
+		if v, ok := sv.RawAttr(e, "xlink:href"); ok {
+			return v, true
+		}
+	} else if name == "id" {
+		if id := sv.ID(e); id != "" {
+			return id, true
+		}
+	} else if name == "class" {
+		if cls := sv.Classes(e); len(cls) > 0 {
+			return strings.Join(cls, " "), true
+		}
+	}
+	return "", false
+}
+
+func matchAttr(a attrSelector, av string) bool {
+	switch a.op {
+	case attrExists:
+		return true
+	case attrExact:
+		if a.fold {
+			return asciiEqualFold(av, a.val)
+		}
+		return av == a.val
+	case attrWord:
+		if a.val == "" || hasCSSSpace(a.val) {
+			return false
+		}
+		return matchCSSWord(av, a.val, a.fold)
+	case attrDash:
+		if len(av) < len(a.val) {
+			return false
+		}
+		if len(av) == len(a.val) {
+			if a.fold {
+				return asciiEqualFold(av, a.val)
+			}
+			return av == a.val
+		}
+		if av[len(a.val)] != '-' {
+			return false
+		}
+		if a.fold {
+			return asciiEqualFold(av[:len(a.val)], a.val)
+		}
+		return av[:len(a.val)] == a.val
+	case attrPrefix:
+		if a.val == "" || len(av) < len(a.val) {
+			return false
+		}
+		if a.fold {
+			return asciiEqualFold(av[:len(a.val)], a.val)
+		}
+		return av[:len(a.val)] == a.val
+	case attrSuffix:
+		if a.val == "" || len(av) < len(a.val) {
+			return false
+		}
+		tail := av[len(av)-len(a.val):]
+		if a.fold {
+			return asciiEqualFold(tail, a.val)
+		}
+		return tail == a.val
+	case attrSubstring:
+		if a.val == "" || len(av) < len(a.val) {
+			return false
+		}
+		if a.fold {
+			return asciiContainsFold(av, a.val)
+		}
+		return strings.Contains(av, a.val)
+	default:
+		return false
+	}
+}
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func asciiLowerString(s string) string {
+	hasUpper := false
+	for i := range len(s) {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	buf := make([]byte, len(s))
+	for i := range len(s) {
+		buf[i] = asciiLowerByte(s[i])
+	}
+	return string(buf)
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		if asciiLowerByte(a[i]) != asciiLowerByte(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiContainsFold(s, sub string) bool {
+	n := len(sub)
+	if n == 0 {
+		return true
+	}
+	if n > len(s) {
+		return false
+	}
+	if n > 32 && len(s) > 256 {
+		return strings.Contains(asciiLowerString(s), asciiLowerString(sub))
+	}
+	first := asciiLowerByte(sub[0])
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		if asciiLowerByte(s[i]) == first && asciiEqualFold(s[i:i+n], sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCSSSpace(s string) bool {
+	for i := range len(s) {
+		if isCSSSpace(s[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchCSSWord(av, want string, fold bool) bool {
+	n := len(av)
+	i := 0
+	for i < n {
+		for i < n && isCSSSpace(av[i]) {
+			i++
+		}
+		start := i
+		for i < n && !isCSSSpace(av[i]) {
+			i++
+		}
+		if i > start {
+			tok := av[start:i]
+			if fold {
+				if asciiEqualFold(tok, want) {
+					return true
+				}
+			} else if tok == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // classDeclsImpl returns legacy single-.class rules for backward-compatible static parsing.
@@ -274,7 +551,7 @@ func classDeclsImpl(s *Stylesheet) map[string][]Decl {
 				continue
 			}
 			c := sel.parts[0].comp
-			if c.universal || c.tag != "" || c.id != "" || len(c.classes) != 1 {
+			if c.universal || c.tag != "" || c.id != "" || len(c.classes) != 1 || len(c.attrs) != 0 {
 				continue
 			}
 			if out == nil {

@@ -253,10 +253,16 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		return g, p
 	case "use":
 		g.kind = geomUse
+		hasUnprefixedHref := false
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "href":
-				g.href = attr.Value
+				if attr.Name.Space == "" {
+					g.href = attr.Value
+					hasUnprefixedHref = true
+				} else if !hasUnprefixedHref {
+					g.href = attr.Value
+				}
 			case "x":
 				g.x, err = parseFloat(attr.Value, 64)
 			case "y":

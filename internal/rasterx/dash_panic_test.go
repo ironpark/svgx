@@ -57,3 +57,23 @@ func TestDasherCoverageScaleRestoredOnPanic(t *testing.T) {
 		t.Errorf("scanner coverage state not reset: covScale=%d covSkip=%v", ps.covScale, ps.covSkip)
 	}
 }
+
+// Fuzz regression: switching a reused Dasher from a longer dasharray to a
+// shorter one and emitting Line without Start must not index out of range with
+// stale dashPlace.
+func TestDasherStaleDashPlaceNoPanic(t *testing.T) {
+	dst := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	d := NewDasher(32, 32, NewScannerGV(32, 32, dst, dst.Bounds()))
+	d.SetStroke(2*64, 4*64, ButtCap, ButtCap, FlatGap, MiterClip, []float64{3, 5}, 0)
+	d.Start(fixed.P(0, 8))
+	d.Line(fixed.P(4, 8)) // advances dashPlace to 1
+	d.Stop(false)
+	d.Draw()
+
+	// Reuse with shorter dasharray and Line without Start.
+	d.Clear()
+	d.SetStroke(2*64, 4*64, ButtCap, ButtCap, FlatGap, MiterClip, []float64{4}, 0)
+	d.Line(fixed.P(20, 8))
+	d.Stop(false)
+	d.Draw()
+}

@@ -1,4 +1,4 @@
-# case sha256[:12] of the pixels; go test ./svg -run TestGolden -golden.update
+# case sha256[:12] of the pixels; go test . -run TestGolden -golden.update
 caps/h513 a54d3987acc2dc2cd016076e
 caps/min 13d11eb8ab3fca37f6d009da
 caps/rot eccaca28ce912481936c287f
@@ -135,22 +135,22 @@ markers/s512 417e680dc4271dc3c2c0f02c
 markers/s64 afb0a192dd53eaca99aaddc7
 markers/s700 bf67844fc0075d8c124f9a15
 markers/w513 fd37debdcb3d78ac58fb8191
-mask/h513 f62b442adee7bbda9e92e7b3
-mask/min 1b3a0dd67e1a875335d20102
-mask/rot 30a62a50846b3e157ee245f1
-mask/s24 a04996f34da5500c979a43cc
-mask/s512 a150d1575306e3867497eea3
-mask/s64 1277df8c79d77df26b5a13da
-mask/s700 7adf1b41702a699a4e82bcb6
-mask/w513 e071244a9e03fc4bf90b163a
-opacity/h513 6c2f10907811f5ffff3ec0b5
-opacity/min 09771224207ae48d5f377e58
-opacity/rot c2a9fb616bc8f7d9e64aa588
-opacity/s24 d0772940f02af3a4a2e7e618
-opacity/s512 f165d990b7bedc8bb1c7a14d
-opacity/s64 2ab77729d4982a4f6dde986b
-opacity/s700 d75c5f7aa8279c3ec523f448
-opacity/w513 993279b13354395e09da31aa
+mask/h513 e2044f0e806dc17ca3ce3f4c
+mask/min 6b0a79e98617dcf5eee78a97
+mask/rot 9848e0ce19930ec1f099c22e
+mask/s24 fd01a4d220c302cf7a0e501f
+mask/s512 535aade7a031e9deb8ad0ff0
+mask/s64 4577e78a463007f2e0d43296
+mask/s700 4ac123d26c5598b3c4d5221d
+mask/w513 2dafcf7343af80129b67c7c0
+opacity/h513 eb52e6d5d4f20cab84e60178
+opacity/min 825076b325c77411fa348098
+opacity/rot e905af40eeab58329f871228
+opacity/s24 2ff0be5673e9369d2cc470ea
+opacity/s512 8bb5959d8f66453b53b41b9f
+opacity/s64 3bb91abf9c458df567b3522c
+opacity/s700 92a0320178f3d33e76c0f449
+opacity/w513 fe167e0dbdb7eb23c8ca72df
 outside/h513 9e930b573fe1b84100905fe2
 outside/min 86c929fe13e633ef398c2b14
 outside/rot 0eb1c2ae201e445f0c4c300d

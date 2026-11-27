@@ -131,9 +131,18 @@ func evalImpl(a *AnimSet, e ElemID, p PropID, t float64, base Value, ctx *EvalCt
 		if cur.Kind == ValNumber {
 			cur.Num = clamp01(cur.Num)
 		}
-	case PropStrokeWidth:
+	case PropStrokeWidth, PropMarkerWidth, PropMarkerHeight:
 		if cur.Kind == ValLength && cur.Num < 0 {
 			cur.Num = 0
+		}
+	case PropViewBox:
+		if cur.Kind == ValRect {
+			if cur.Rect.W < 0 {
+				cur.Rect.W = 0
+			}
+			if cur.Rect.H < 0 {
+				cur.Rect.H = 0
+			}
 		}
 	}
 
@@ -372,7 +381,8 @@ func trackNextChange(tr *animTrack, t float64) (next float64, has bool, continuo
 		toVal := tr.kf[0].v
 		discreteTo := tr.calc == calcDiscrete || isDiscreteProp(tr.prop) ||
 			((tr.prop == PropFill || tr.prop == PropStroke) &&
-				(toVal.Paint == PaintNone || toVal.Paint == PaintURL || toVal.Paint == PaintInherit))
+				(toVal.Paint == PaintNone || toVal.Paint == PaintURL || toVal.Paint == PaintInherit)) ||
+			(tr.prop == PropOrient && toVal.Kind != ValAngle)
 		if !discreteTo {
 			return 0, false, true
 		}
@@ -549,6 +559,11 @@ func isDiscreteKeyframePair(k0, k1 keyframe, p PropID) bool {
 			return true
 		}
 		if lcmInt(len(k0.v.List), len(k1.v.List)) > 64 {
+			return true
+		}
+	}
+	if p == PropOrient {
+		if k0.v.Kind != ValAngle || k1.v.Kind != ValAngle {
 			return true
 		}
 	}

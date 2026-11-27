@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type specificity struct {
@@ -34,11 +35,31 @@ const (
 	combChild                 // '>'
 )
 
+type attrOp uint8
+
+const (
+	attrExists    attrOp = iota // [attr]
+	attrExact                   // [attr=val]
+	attrWord                    // [attr~=val]
+	attrDash                    // [attr|=val]
+	attrPrefix                  // [attr^=val]
+	attrSuffix                  // [attr$=val]
+	attrSubstring               // [attr*=val]
+)
+
+type attrSelector struct {
+	name string
+	op   attrOp
+	val  string
+	fold bool // ASCII case-insensitive ('i' flag)
+}
+
 type compoundSelector struct {
 	universal bool
 	tag       string
 	id        string
 	classes   []string
+	attrs     []attrSelector
 }
 
 type selectorPart struct {
@@ -86,6 +107,13 @@ type selectorRef struct {
 	selIdx  int32
 }
 
+type attrBucket struct {
+	name      string
+	exact     map[string][]selectorRef
+	exactFold map[string][]selectorRef // ASCII-lowercased keys
+	other     []selectorRef
+}
+
 type stylesheetImpl struct {
 	rules       []cssRule
 	keyframes   map[string]*cssKeyframesRule
@@ -96,6 +124,7 @@ type stylesheetImpl struct {
 	byID      map[string][]selectorRef
 	byClass   map[string][]selectorRef
 	byTag     map[string][]selectorRef
+	byAttr    []attrBucket
 	universal []selectorRef
 }
 
@@ -114,22 +143,9 @@ func stripCSSComments(src string) string {
 	for i < n {
 		c := src[i]
 		if c == '"' || c == '\'' {
-			q := c
-			b.WriteByte(c)
-			i++
-			for i < n {
-				ch := src[i]
-				b.WriteByte(ch)
-				i++
-				if ch == '\\' && i < n {
-					b.WriteByte(src[i])
-					i++
-					continue
-				}
-				if ch == q {
-					break
-				}
-			}
+			next := skipCSSString(src, i)
+			b.WriteString(src[i:next])
+			i = next
 			continue
 		}
 		if c == '/' && i+1 < n && src[i+1] == '*' {
@@ -152,25 +168,18 @@ func stripCSSComments(src string) string {
 }
 
 // findMatchingBrace starts at src[openIdx] == '{' and returns the index of the matching '}'.
-// Respects quoted strings and nested braces.
+// Respects quoted strings, escapes, and nested braces.
 func findMatchingBrace(src string, openIdx int) int {
 	n := len(src)
 	depth := 0
-	for i := openIdx; i < n; i++ {
+	for i := openIdx; i < n; {
 		c := src[i]
+		if c == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
 		if c == '"' || c == '\'' {
-			q := c
-			i++
-			for i < n {
-				if src[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if src[i] == q {
-					break
-				}
-				i++
-			}
+			i = skipCSSString(src, i)
 			continue
 		}
 		switch c {
@@ -182,6 +191,7 @@ func findMatchingBrace(src string, openIdx int) int {
 				return i
 			}
 		}
+		i++
 	}
 	return n
 }
@@ -290,6 +300,10 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 		// Qualified style rule: <selector-list> { <declarations> }
 		selStart := i
 		for i < n && src[i] != '{' && src[i] != '}' {
+			if src[i] == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
 			if src[i] == '"' || src[i] == '\'' {
 				i = skipCSSString(src, i)
 				continue
@@ -335,11 +349,18 @@ func skipCSSString(src string, start int) int {
 	i := start + 1
 	for i < n {
 		if src[i] == '\\' && i+1 < n {
+			if src[i+1] == '\r' && i+2 < n && src[i+2] == '\n' {
+				i += 3
+				continue
+			}
 			i += 2
 			continue
 		}
 		if src[i] == q {
 			return i + 1
+		}
+		if src[i] == '\n' || src[i] == '\r' || src[i] == '\f' {
+			return i
 		}
 		i++
 	}
@@ -445,11 +466,21 @@ func parseKeyframesBlock(prelude, body string) *cssKeyframesRule {
 		}
 		rawDecls := parseDeclarations(declBody)
 		// Spec §3: !important inside @keyframes is ignored.
+		// Expand marker shorthand into marker-start/mid/end so longhand overrides work per CSS cascade.
 		var filtered []Decl
 		for _, d := range rawDecls {
-			if !d.Important {
-				filtered = append(filtered, d)
+			if d.Important {
+				continue
 			}
+			if d.Name == "marker" {
+				filtered = append(filtered,
+					Decl{Name: "marker-start", Value: d.Value},
+					Decl{Name: "marker-mid", Value: d.Value},
+					Decl{Name: "marker-end", Value: d.Value},
+				)
+				continue
+			}
+			filtered = append(filtered, d)
 		}
 		if len(filtered) == 0 {
 			continue
@@ -655,6 +686,10 @@ func splitTopLevelComma(s string) []string {
 	bracket := 0
 	for i := 0; i < n; i++ {
 		c := s[i]
+		if c == '\\' && i+1 < n {
+			i++
+			continue
+		}
 		if c == '"' || c == '\'' {
 			i = skipCSSString(s, i) - 1
 			continue
@@ -684,11 +719,6 @@ func splitTopLevelComma(s string) []string {
 }
 
 func parseSingleSelector(raw string) (cssSelector, bool) {
-	// Unsupported syntax: pseudo-classes/elements, attribute selectors, sibling combinators.
-	if strings.ContainsAny(raw, ":[]+~") {
-		return cssSelector{}, false
-	}
-
 	var parts []selectorPart
 	var spec specificity
 
@@ -725,7 +755,7 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 			nextComb = combDescendant
 		}
 
-		// Parse one compound selector: optional (tag | *) followed by any number of (.class | #id).
+		// Parse one compound selector: optional (tag | *) followed by any number of (.class | #id | [attr...]).
 		comp, consumed, ok := parseCompoundSelector(raw[i:])
 		if !ok || consumed == 0 {
 			return cssSelector{}, false
@@ -735,7 +765,7 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 		if comp.id != "" {
 			spec.id++
 		}
-		spec.class += len(comp.classes)
+		spec.class += len(comp.classes) + len(comp.attrs)
 		if comp.tag != "" {
 			spec.typ++
 		}
@@ -758,54 +788,432 @@ func parseCompoundSelector(s string) (compoundSelector, int, bool) {
 	if i < n && s[i] == '*' {
 		comp.universal = true
 		i++
-	} else if i < n && isCSSIdentStart(s[i]) {
-		start := i
-		for i < n && isCSSIdentChar(s[i]) {
-			i++
-		}
-		comp.tag = s[start:i]
+	} else if tag, nextI, ok := parseCSSIdent(s, i); ok {
+		comp.tag = tag
+		i = nextI
 	}
 
-	// Zero or more .class or #id simple selectors.
+	// Zero or more .class, #id, or [attr...] simple selectors.
 	for i < n {
 		c := s[i]
 		if isCSSSpace(c) || c == '>' {
 			break
 		}
-		if c == '.' {
+		switch c {
+		case '.':
 			i++
-			start := i
-			for i < n && isCSSIdentChar(s[i]) {
-				i++
-			}
-			if i == start {
+			cls, nextI, ok := parseSelectorName(s, i)
+			if !ok {
 				return compoundSelector{}, 0, false
 			}
-			comp.classes = append(comp.classes, s[start:i])
-		} else if c == '#' {
+			i = nextI
+			comp.classes = append(comp.classes, cls)
+		case '#':
 			i++
-			start := i
-			for i < n && isCSSIdentChar(s[i]) {
-				i++
-			}
-			if i == start {
+			id, nextI, ok := parseSelectorName(s, i)
+			if !ok {
 				return compoundSelector{}, 0, false
 			}
+			i = nextI
 			// If multiple #id in same compound, fail if they conflict; otherwise keep.
-			id := s[start:i]
 			if comp.id != "" && comp.id != id {
 				return compoundSelector{}, 0, false
 			}
 			comp.id = id
-		} else {
+		case '[':
+			attr, consumed, ok := parseAttrSelector(s[i:])
+			if !ok || consumed == 0 {
+				return compoundSelector{}, 0, false
+			}
+			i += consumed
+			comp.attrs = append(comp.attrs, attr)
+		default:
 			return compoundSelector{}, 0, false
 		}
 	}
 
-	if !comp.universal && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 {
+	if !comp.universal && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 {
 		return compoundSelector{}, 0, false
 	}
 	return comp, i, true
+}
+
+// parseAttrSelector parses a CSS Selectors Level 4 attribute selector starting at s[0] == '['.
+func parseAttrSelector(s string) (attrSelector, int, bool) {
+	n := len(s)
+	if n < 3 || s[0] != '[' {
+		return attrSelector{}, 0, false
+	}
+	i := 1
+	for i < n && isCSSSpace(s[i]) {
+		i++
+	}
+	if i >= n {
+		return attrSelector{}, 0, false
+	}
+
+	// Parse attribute name with optional CSS namespace prefix (*|attr, |attr, or xlink|attr).
+	var name string
+	if s[i] == '*' && i+1 < n && s[i+1] == '|' {
+		i += 2
+		ident, nextI, ok := parseCSSIdent(s, i)
+		if !ok {
+			return attrSelector{}, 0, false
+		}
+		name = ident
+		i = nextI
+	} else if s[i] == '|' {
+		i++
+		ident, nextI, ok := parseCSSIdent(s, i)
+		if !ok {
+			return attrSelector{}, 0, false
+		}
+		name = ident
+		i = nextI
+	} else {
+		ident, nextI, ok := parseCSSIdent(s, i)
+		if !ok {
+			return attrSelector{}, 0, false
+		}
+		i = nextI
+		// Namespace prefix: ident|local (must NOT be followed by '=' which is the |= operator).
+		if i < n && s[i] == '|' && (i+1 >= n || s[i+1] != '=') {
+			if !strings.EqualFold(ident, "xlink") {
+				return attrSelector{}, 0, false
+			}
+			i++
+			local, nextI2, ok := parseCSSIdent(s, i)
+			if !ok {
+				return attrSelector{}, 0, false
+			}
+			name = "xlink:" + local
+			i = nextI2
+		} else {
+			name = ident
+		}
+	}
+
+	for i < n && isCSSSpace(s[i]) {
+		i++
+	}
+	if i >= n {
+		return attrSelector{}, 0, false
+	}
+
+	// Presence selector: [attr]
+	if s[i] == ']' {
+		return attrSelector{name: name, op: attrExists}, i + 1, true
+	}
+
+	// Matcher operator.
+	var op attrOp
+	switch s[i] {
+	case '=':
+		op = attrExact
+		i++
+	case '~':
+		if i+1 >= n || s[i+1] != '=' {
+			return attrSelector{}, 0, false
+		}
+		op = attrWord
+		i += 2
+	case '|':
+		if i+1 >= n || s[i+1] != '=' {
+			return attrSelector{}, 0, false
+		}
+		op = attrDash
+		i += 2
+	case '^':
+		if i+1 >= n || s[i+1] != '=' {
+			return attrSelector{}, 0, false
+		}
+		op = attrPrefix
+		i += 2
+	case '$':
+		if i+1 >= n || s[i+1] != '=' {
+			return attrSelector{}, 0, false
+		}
+		op = attrSuffix
+		i += 2
+	case '*':
+		if i+1 >= n || s[i+1] != '=' {
+			return attrSelector{}, 0, false
+		}
+		op = attrSubstring
+		i += 2
+	default:
+		return attrSelector{}, 0, false
+	}
+
+	for i < n && isCSSSpace(s[i]) {
+		i++
+	}
+	if i >= n {
+		return attrSelector{}, 0, false
+	}
+
+	// Attribute value: quoted <string-token> or unquoted <ident-token>.
+	var val string
+	if s[i] == '"' || s[i] == '\'' {
+		v, nextI, ok := parseCSSString(s, i)
+		if !ok {
+			return attrSelector{}, 0, false
+		}
+		val = v
+		i = nextI
+	} else {
+		v, nextI, ok := parseCSSIdent(s, i)
+		if !ok {
+			return attrSelector{}, 0, false
+		}
+		val = v
+		i = nextI
+	}
+
+	for i < n && isCSSSpace(s[i]) {
+		i++
+	}
+	if i >= n {
+		return attrSelector{}, 0, false
+	}
+
+	// Optional case-sensitivity modifier: i / I (ASCII case-insensitive) or s / S (case-sensitive).
+	fold := false
+	if s[i] != ']' {
+		flag, nextI, ok := parseCSSIdent(s, i)
+		if !ok || len(flag) != 1 {
+			return attrSelector{}, 0, false
+		}
+		switch flag[0] {
+		case 'i', 'I':
+			fold = true
+		case 's', 'S':
+			fold = false
+		default:
+			return attrSelector{}, 0, false
+		}
+		i = nextI
+		for i < n && isCSSSpace(s[i]) {
+			i++
+		}
+	}
+
+	if i >= n || s[i] != ']' {
+		return attrSelector{}, 0, false
+	}
+	return attrSelector{name: name, op: op, val: val, fold: fold}, i + 1, true
+}
+
+func cssHexVal(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func isValidCSSEscape(s string, i int) bool {
+	return i < len(s) && s[i] == '\\' && i+1 < len(s) && s[i+1] != '\n' && s[i+1] != '\r' && s[i+1] != '\f'
+}
+
+// consumeCSSEscape decodes a CSS escape sequence starting at s[i] == '\\' per CSS Syntax §4.3.7.
+func consumeCSSEscape(s string, i int) (rune, int, bool) {
+	n := len(s)
+	if !isValidCSSEscape(s, i) {
+		return 0, i, false
+	}
+	i++ // skip '\\'
+	if d, ok := cssHexVal(s[i]); ok {
+		cp := uint32(d)
+		i++
+		for count := 1; count < 6 && i < n; count++ {
+			hd, ok := cssHexVal(s[i])
+			if !ok {
+				break
+			}
+			cp = (cp << 4) | uint32(hd)
+			i++
+		}
+		// Optional single trailing CSS whitespace (\r\n counts as one).
+		if i < n {
+			if s[i] == '\r' && i+1 < n && s[i+1] == '\n' {
+				i += 2
+			} else if isCSSSpace(s[i]) {
+				i++
+			}
+		}
+		if cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+			return utf8.RuneError, i, true
+		}
+		return rune(cp), i, true
+	}
+	r, sz := utf8.DecodeRuneInString(s[i:])
+	return r, i + sz, true
+}
+
+func isIdentStartByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80
+}
+
+// parseCSSIdent parses a CSS <ident-token> starting at s[start], decoding CSS escapes.
+func parseCSSIdent(s string, start int) (string, int, bool) {
+	n := len(s)
+	if start >= n {
+		return "", start, false
+	}
+	// Verify valid ident start per CSS Syntax §4.3.9.
+	switch c := s[start]; {
+	case c == '-':
+		if start+1 >= n {
+			return "", start, false
+		}
+		c1 := s[start+1]
+		if c1 != '-' && !isIdentStartByte(c1) && !isValidCSSEscape(s, start+1) {
+			return "", start, false
+		}
+	case isIdentStartByte(c):
+	case c == '\\':
+		if !isValidCSSEscape(s, start) {
+			return "", start, false
+		}
+	default:
+		return "", start, false
+	}
+
+	i := start
+	for i < n && isCSSIdentChar(s[i]) {
+		i++
+	}
+	if i >= n || s[i] != '\\' || !isValidCSSEscape(s, i) {
+		return s[start:i], i, true
+	}
+
+	var b strings.Builder
+	b.WriteString(s[start:i])
+	for i < n {
+		if isCSSIdentChar(s[i]) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if s[i] == '\\' && isValidCSSEscape(s, i) {
+			r, nextI, ok := consumeCSSEscape(s, i)
+			if !ok {
+				return "", start, false
+			}
+			b.WriteRune(r)
+			i = nextI
+			continue
+		}
+		break
+	}
+	return b.String(), i, true
+}
+
+// parseSelectorName parses a .class or #id name (allowing digits as in SVG IDs, plus CSS escapes).
+func parseSelectorName(s string, start int) (string, int, bool) {
+	n := len(s)
+	i := start
+	for i < n && isCSSIdentChar(s[i]) {
+		i++
+	}
+	if i < n && s[i] == '\\' && isValidCSSEscape(s, i) {
+		var b strings.Builder
+		b.WriteString(s[start:i])
+		for i < n {
+			if isCSSIdentChar(s[i]) {
+				b.WriteByte(s[i])
+				i++
+				continue
+			}
+			if s[i] == '\\' && isValidCSSEscape(s, i) {
+				r, nextI, ok := consumeCSSEscape(s, i)
+				if !ok {
+					return "", start, false
+				}
+				b.WriteRune(r)
+				i = nextI
+				continue
+			}
+			break
+		}
+		if b.Len() == 0 {
+			return "", start, false
+		}
+		return b.String(), i, true
+	}
+	if i == start {
+		return "", start, false
+	}
+	return s[start:i], i, true
+}
+
+// parseCSSString parses a quoted CSS string starting at s[start] ('"' or '\”), decoding CSS escapes.
+func parseCSSString(s string, start int) (string, int, bool) {
+	n := len(s)
+	if start >= n || (s[start] != '"' && s[start] != '\'') {
+		return "", start, false
+	}
+	q := s[start]
+	i := start + 1
+	// Fast path: no escapes and no newlines before closing quote.
+	for i < n {
+		c := s[i]
+		if c == q {
+			return s[start+1 : i], i + 1, true
+		}
+		if c == '\\' {
+			break
+		}
+		if c == '\n' || c == '\r' || c == '\f' {
+			return "", start, false
+		}
+		i++
+	}
+	if i >= n {
+		return "", start, false
+	}
+
+	var b strings.Builder
+	b.WriteString(s[start+1 : i])
+	for i < n {
+		c := s[i]
+		if c == q {
+			return b.String(), i + 1, true
+		}
+		if c == '\n' || c == '\r' || c == '\f' {
+			return "", start, false
+		}
+		if c == '\\' {
+			if i+1 >= n {
+				return "", start, false
+			}
+			// Escaped newline is a line continuation (dropped completely per CSS Syntax §4.3.7).
+			if s[i+1] == '\r' && i+2 < n && s[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			if s[i+1] == '\n' || s[i+1] == '\r' || s[i+1] == '\f' {
+				i += 2
+				continue
+			}
+			r, nextI, ok := consumeCSSEscape(s, i)
+			if !ok {
+				return "", start, false
+			}
+			b.WriteRune(r)
+			i = nextI
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return "", start, false
 }
 
 func isCSSIdentStart(b byte) bool {

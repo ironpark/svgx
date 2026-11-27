@@ -5,7 +5,6 @@ package svgx_test
 
 import (
 	"bytes"
-	"errors"
 	"image"
 	"image/color"
 	"math"
@@ -591,10 +590,21 @@ func TestBinaryV1UnchangedAndV2CurrentColor(t *testing.T) {
 		t.Errorf("v2 re-marshal mismatch (err=%v)", err)
 	}
 
-	// Document with display:none has no binary form.
+	// Document with display:none encodes in binary v3 and round-trips cleanly.
 	hidDoc := parse(t, svgDoc("0 0 10 10", `<rect width="10" height="10" display="none"/>`))
-	if _, err := hidDoc.MarshalBinary(); !errors.Is(err, svgx.ErrNoBinaryForm) {
-		t.Errorf("display:none doc MarshalBinary err = %v, want ErrNoBinaryForm", err)
+	v3Data, err := hidDoc.MarshalBinary()
+	if err != nil {
+		t.Fatalf("display:none doc MarshalBinary err = %v, want nil (v3)", err)
+	}
+	if len(v3Data) == 0 || v3Data[0] != 3 {
+		t.Fatalf("display:none doc binary version = %v, want 3", v3Data)
+	}
+	var hidBack svgx.Document
+	if err := hidBack.UnmarshalBinary(v3Data); err != nil {
+		t.Fatalf("display:none doc UnmarshalBinary v3: %v", err)
+	}
+	if px := drawInto(&hidBack, image.Rect(0, 0, 10, 10), svgx.Matrix{}).RGBAAt(5, 5); px.A != 0 {
+		t.Errorf("unmarshaled display:none pixel = %v, want clear", px)
 	}
 }
 

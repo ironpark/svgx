@@ -91,8 +91,16 @@ func compileSMIL(raws []rawSMILElem, sv SceneView) ([]*animTrack, bool, []Diag) 
 		tr, ds := parseSMILTrack(r, sv)
 		diags = append(diags, ds...)
 		if tr != nil {
-			tracks = append(tracks, tr)
 			timings = append(timings, tr.timing)
+			if tr.prop == PropMarker {
+				for _, mp := range [3]PropID{PropMarkerStart, PropMarkerMid, PropMarkerEnd} {
+					cp := *tr
+					cp.prop = mp
+					tracks = append(tracks, &cp)
+				}
+			} else {
+				tracks = append(tracks, tr)
+			}
 		}
 	}
 
@@ -109,12 +117,30 @@ func getAttr(attrs []xml.Attr, name string) (string, bool) {
 	return "", false
 }
 
+// getHrefAttr resolves href preferring unprefixed SVG 2 href over xlink:href.
+func getHrefAttr(attrs []xml.Attr) (string, bool) {
+	var fallback string
+	hasFallback := false
+	for _, a := range attrs {
+		if a.Name.Local == "href" {
+			if a.Name.Space == "" {
+				return a.Value, true
+			}
+			if !hasFallback {
+				fallback = a.Value
+				hasFallback = true
+			}
+		}
+	}
+	return fallback, hasFallback
+}
+
 func parseSMILTrack(r rawSMILElem, sv SceneView) (*animTrack, []Diag) {
 	var diags []Diag
 
 	// Target resolution: href / xlink:href else parent.
 	target := r.parent
-	if href, ok := getAttr(r.attrs, "href"); ok && strings.TrimSpace(href) != "" {
+	if href, ok := getHrefAttr(r.attrs); ok && strings.TrimSpace(href) != "" {
 		id := strings.TrimSpace(href)
 		id = strings.TrimPrefix(id, "#")
 		if sv != nil {

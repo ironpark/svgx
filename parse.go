@@ -76,12 +76,14 @@ func readIconStream(stream io.Reader) (*svgIcon, error) {
 				smilDepth++
 				if svganim.IsSMILTag(se.Name.Local) {
 					animBuilder.SMILElement(se, sb.currentElem(), sb.inDefs())
+					sb.addSMIL(se, sb.currentElem(), sb.inDefs())
 				}
 				continue
 			}
 			if svganim.IsSMILTag(se.Name.Local) {
 				smilDepth = 1
 				animBuilder.SMILElement(se, sb.currentElem(), sb.inDefs())
+				sb.addSMIL(se, sb.currentElem(), sb.inDefs())
 				continue
 			}
 
@@ -216,7 +218,7 @@ func readIconStream(stream io.Reader) (*svgIcon, error) {
 			}
 		}
 	}
-	icon.scene = sb.finish(animBuilder)
+	icon.scene = sb.finish(animBuilder, cursor.sawUnresolvedUse)
 	if cursor.legacyAbandoned {
 		icon.SVGPaths = nil
 		icon.scene.hasStaticSceneOnly = true

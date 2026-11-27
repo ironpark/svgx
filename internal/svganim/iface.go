@@ -73,6 +73,19 @@ const (
 	PropStopColor
 	PropStopOpacity
 	PropMotion
+	// href / xlink:href and marker reference & placement properties.
+	PropHref
+	PropMarkerStart
+	PropMarkerMid
+	PropMarkerEnd
+	PropMarker
+	PropRefX
+	PropRefY
+	PropMarkerWidth
+	PropMarkerHeight
+	PropOrient
+	PropMarkerUnits
+	PropViewBox
 	PropCount
 )
 
@@ -123,6 +136,10 @@ const (
 	ValTransformList
 	ValPathData
 	ValOrigin
+	ValString
+	ValURL
+	ValAngle
+	ValRect
 )
 
 // UnitKind identifies a numeric length or angle unit.
@@ -189,6 +206,7 @@ type Value struct {
 	List    []float64
 	Xf      []TransformFn
 	Origin  [2]OriginAxis
+	Rect    Rect
 	Raw     string
 }
 
@@ -349,4 +367,20 @@ func ParseColor(raw string) (col [4]float64, kind PaintKind, err error) {
 // ToMatrix converts a ValTransformList value to a rasterx.Matrix2D in the given context.
 func (v Value) ToMatrix(ctx *EvalCtx) rasterx.Matrix2D {
 	return toMatrixImpl(v, ctx)
+}
+
+// AngleDeg returns the angle in degrees for a ValAngle value (0 otherwise).
+func (v Value) AngleDeg() float64 {
+	if v.Kind != ValAngle {
+		return 0
+	}
+	return angleToDeg(v.Num, v.Unit)
+}
+
+// AngleRad returns the angle in radians for a ValAngle value (0 otherwise).
+func (v Value) AngleRad() float64 {
+	if v.Kind != ValAngle {
+		return 0
+	}
+	return angleToRad(v.Num, v.Unit)
 }

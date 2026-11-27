@@ -31,8 +31,10 @@ type iconCursor struct {
 	defsDepth                   int
 	depth                       int
 	legacyAbandoned             bool
+	sawUnresolvedUse            bool
 	useExpansions               int
 	useStack                    []string
+	clipStack                   []*captured
 	compiledClips               map[compiledClipKey][]svgPath
 	compiledClipUses            map[compiledClipUseKey]*clipUse
 	capture                     *captured // the clip, mask or marker being read

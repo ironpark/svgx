@@ -6,6 +6,8 @@ package rasterx
 import (
 	"math"
 	"testing"
+
+	"golang.org/x/image/math/fixed"
 )
 
 // A path's bounds are its curves' own extent, not their control points'.
@@ -44,6 +46,10 @@ func TestGeomxDegeneratesAndToSVGPath(t *testing.T) {
 	if r := RadCurvature(ToFixedP(5, 5), ToFixedP(5, 5), ToFixedP(10, 10), 2<<12); r != 0 {
 		t.Errorf("RadCurvature(degenerate) = %v, want 0", r)
 	}
+	// RadCurvature with large lenH having zero low 26 bits (1<<26) must not
+	// overflow int32 when shifting by 6 and divide by zero (fuzz regression).
+	_ = RadCurvature(fixed.Point26_6{}, fixed.Point26_6{X: 1 << 20}, fixed.Point26_6{X: 1 << 20, Y: 1 << 26}, 2<<12)
+	_ = RadCurvature(fixed.Point26_6{}, fixed.Point26_6{X: 1 << 29}, fixed.Point26_6{X: 1 << 29, Y: math.MaxInt32}, 2<<12)
 
 	// Concentric circles must return intersects=false without NaN.
 	if _, _, ok := CircleCircleIntersection(ToFixedP(5, 5), ToFixedP(5, 5), 10<<6, 10<<6); ok {

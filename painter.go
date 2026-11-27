@@ -48,12 +48,19 @@ type painter struct {
 	// clips draws clips and masks; see clip.go. It is made when one is
 	// first drawn.
 	clips *painter
+	// union rasterizes multi-shape <clipPath> geometric unions without
+	// antialiased edge over-darkening.
+	union *rasterx.UnionRasterizer
 	// drawn is what luminance masks draw into, kept for its pixels.
 	drawn *image.RGBA
 	// alphaPool holds reusable alpha mask buffers for clipPath/mask scopes
 	// within a single draw call, avoiding per-draw allocations.
 	alphaPool []image.Alpha
 	alphaUsed int
+	// groupPool holds reusable offscreen RGBA buffers for nested isolated
+	// groups (opacity < 1 or group mask), indexed by groupDepth.
+	groupPool  []image.RGBA
+	groupDepth int
 	// clipMasks caches resolved clipResults for legacy drawLegacyTransformed.
 	clipMasks map[*clipUse]clipResult
 }
@@ -77,6 +84,7 @@ func (p *painter) Release() {
 	p.Dasher.EndDraw()
 	p.currentColor = nil
 	p.alphaUsed = 0
+	p.groupDepth = 0
 	if len(p.clipMasks) > 256 {
 		p.clipMasks = nil
 	} else {
@@ -103,11 +111,23 @@ func (p *painter) Release() {
 			retainedAlpha += c
 		}
 	}
+	var retainedGroup int
+	for i := range p.groupPool {
+		c := cap(p.groupPool[i].Pix)
+		if retainedGroup+c > maxRetainedDrawnBytes {
+			p.groupPool[i] = image.RGBA{}
+		} else {
+			retainedGroup += c
+		}
+	}
 	if cap(p.dash) > 1024 {
 		p.dash = nil
 	}
 	if p.clips != nil {
 		p.clips.Release()
+	}
+	if p.union != nil {
+		p.union.Release()
 	}
 }
 
@@ -159,6 +179,33 @@ func (p *painter) allocAlpha(r image.Rectangle, zero bool) *image.Alpha {
 
 func (p *painter) resetAlphaPool() {
 	p.alphaUsed = 0
+}
+
+// pushGroupBuf returns a clear pooled RGBA buffer sized to r for an isolated
+// group at the current nesting depth. Must be paired with popGroupBuf.
+func (p *painter) pushGroupBuf(r image.Rectangle) *image.RGBA {
+	n := 4 * r.Dx() * r.Dy()
+	idx := p.groupDepth
+	p.groupDepth++
+	if idx >= len(p.groupPool) {
+		p.groupPool = append(p.groupPool, image.RGBA{})
+	}
+	g := &p.groupPool[idx]
+	if cap(g.Pix) < n {
+		g.Pix = make([]uint8, n)
+	} else {
+		g.Pix = g.Pix[:n]
+		clear(g.Pix)
+	}
+	g.Stride = 4 * r.Dx()
+	g.Rect = r
+	return g
+}
+
+func (p *painter) popGroupBuf() {
+	if p.groupDepth > 0 {
+		p.groupDepth--
+	}
 }
 
 // resolveGrad returns g with any currentColor stops resolved to col.

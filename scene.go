@@ -91,6 +91,148 @@ func (e *element) isDisplayNone() bool {
 	return e.spec != nil && e.spec.bits&pbDisplay != 0 && e.spec.displayNone
 }
 
+type unitKind uint8
+
+const (
+	unitsUserSpaceOnUse unitKind = iota
+	unitsObjectBoundingBox
+)
+
+type maskLength struct {
+	val   float64
+	isPct bool
+}
+
+type parsedClipPath struct {
+	units unitKind
+}
+
+type parsedMask struct {
+	maskUnits        unitKind
+	maskContentUnits unitKind
+	x, y, w, h       maskLength
+	hasExplicitRect  bool
+}
+
+type smilRecord struct {
+	tag    string
+	attrs  []xml.Attr
+	parent svganim.ElemID
+	inDefs bool
+}
+
+func parseClipPathAttrs(attrs []xml.Attr) parsedClipPath {
+	pc := parsedClipPath{units: unitsUserSpaceOnUse}
+	for _, a := range attrs {
+		if a.Name.Local == "clipPathUnits" {
+			if strings.TrimSpace(a.Value) == "objectBoundingBox" {
+				pc.units = unitsObjectBoundingBox
+			}
+		}
+	}
+	return pc
+}
+
+func parseMaskLength(raw string) (maskLength, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return maskLength{}, false
+	}
+	if before, ok := strings.CutSuffix(s, "%"); ok {
+		f, err := parseFloat(strings.TrimSpace(before), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return maskLength{}, false
+		}
+		return maskLength{val: f, isPct: true}, true
+	}
+	ls := strings.ToLower(s)
+	if strings.HasSuffix(ls, "rem") {
+		f, err := parseFloat(strings.TrimSpace(s[:len(s)-3]), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return maskLength{}, false
+		}
+		return maskLength{val: f * 16}, true
+	}
+	if strings.HasSuffix(ls, "em") {
+		f, err := parseFloat(strings.TrimSpace(s[:len(s)-2]), 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return maskLength{}, false
+		}
+		return maskLength{val: f * 16}, true
+	}
+	f, err := parseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return maskLength{}, false
+	}
+	return maskLength{val: f}, true
+}
+
+func parseMaskAttrs(attrs []xml.Attr) parsedMask {
+	// SVG 1.1 §14.4 defaults: maskUnits="objectBoundingBox",
+	// maskContentUnits="userSpaceOnUse", x="-10%", y="-10%", width="120%", height="120%".
+	pm := parsedMask{
+		maskUnits:        unitsObjectBoundingBox,
+		maskContentUnits: unitsUserSpaceOnUse,
+		x:                maskLength{val: -10, isPct: true},
+		y:                maskLength{val: -10, isPct: true},
+		w:                maskLength{val: 120, isPct: true},
+		h:                maskLength{val: 120, isPct: true},
+	}
+	for _, a := range attrs {
+		switch a.Name.Local {
+		case "maskUnits":
+			switch strings.TrimSpace(a.Value) {
+			case "userSpaceOnUse":
+				pm.maskUnits = unitsUserSpaceOnUse
+			case "objectBoundingBox":
+				pm.maskUnits = unitsObjectBoundingBox
+			}
+		case "maskContentUnits":
+			switch strings.TrimSpace(a.Value) {
+			case "objectBoundingBox":
+				pm.maskContentUnits = unitsObjectBoundingBox
+			case "userSpaceOnUse":
+				pm.maskContentUnits = unitsUserSpaceOnUse
+			}
+		case "x":
+			if ml, ok := parseMaskLength(a.Value); ok {
+				pm.x = ml
+				pm.hasExplicitRect = true
+			}
+		case "y":
+			if ml, ok := parseMaskLength(a.Value); ok {
+				pm.y = ml
+				pm.hasExplicitRect = true
+			}
+		case "width":
+			if ml, ok := parseMaskLength(a.Value); ok {
+				pm.w = ml
+				pm.hasExplicitRect = true
+			}
+		case "height":
+			if ml, ok := parseMaskLength(a.Value); ok {
+				pm.h = ml
+				pm.hasExplicitRect = true
+			}
+		}
+	}
+	return pm
+}
+
+func (ml maskLength) resolveOBB() float64 {
+	if ml.isPct {
+		return ml.val / 100
+	}
+	return ml.val
+}
+
+func (ml maskLength) resolveUser(axisLen float64) float64 {
+	if ml.isPct {
+		return (ml.val / 100) * axisLen
+	}
+	return ml.val
+}
+
 type scene struct {
 	icon        *svgIcon
 	elems       []element
@@ -98,12 +240,19 @@ type scene struct {
 	byID        map[string][]svganim.ElemID
 	idOrder     []string
 	clips       map[string]svganim.ElemID
+	clipSpecs   map[svganim.ElemID]parsedClipPath
+	maskSpecs   map[svganim.ElemID]parsedMask
 	markers     map[string]svganim.ElemID
 	markerSpecs map[svganim.ElemID]parsedMarker
 	grads       map[string]*rasterx.Gradient
 	animSet     *svganim.AnimSet
 	stylesheet  *svganim.Stylesheet
 	diags       []svganim.Diag
+
+	// Raw stylesheet blocks and SMIL records retained for binary v3 serialization
+	// (nil / 0 allocs when absent).
+	rawStyles []string
+	rawSMIL   []smilRecord
 
 	// Memoized compiled paths for animated `d` keyframes (guarded by pathCacheMu).
 	pathCacheMu    sync.RWMutex
@@ -198,12 +347,37 @@ func (sc *scene) RawAttr(e svganim.ElemID, name string) (string, bool) {
 	if e < 0 || int(e) >= len(sc.elems) {
 		return "", false
 	}
-	localName := name
+	attrs := sc.elems[e].attrs
 	if strings.EqualFold(name, "xlink:href") {
-		localName = "href"
+		// Prefer namespaced xlink:href, falling back to unprefixed href.
+		for _, a := range attrs {
+			if a.Name.Local == "href" && a.Name.Space != "" {
+				return a.Value, true
+			}
+		}
+		for _, a := range attrs {
+			if a.Name.Local == "href" {
+				return a.Value, true
+			}
+		}
+		return "", false
 	}
-	for _, a := range sc.elems[e].attrs {
-		if a.Name.Local == localName {
+	if name == "href" {
+		// SVG 2: unprefixed href takes precedence over xlink:href.
+		for _, a := range attrs {
+			if a.Name.Local == "href" && a.Name.Space == "" {
+				return a.Value, true
+			}
+		}
+		for _, a := range attrs {
+			if a.Name.Local == "href" {
+				return a.Value, true
+			}
+		}
+		return "", false
+	}
+	for _, a := range attrs {
+		if a.Name.Local == name {
 			return a.Value, true
 		}
 	}
@@ -526,27 +700,233 @@ func (sc *scene) resolveOriginCtx(eid svganim.ElemID, origin [2]svganim.OriginAx
 	return ox, oy
 }
 
+// domInheritedClipMask resolves the computed clip-path and mask IDs of eid's
+// direct DOM parent (walking up only while parents specify "inherit").
+func (sc *scene) domInheritedClipMask(eid svganim.ElemID) (clipID, maskID string) {
+	if eid < 0 || int(eid) >= len(sc.elems) {
+		return "", ""
+	}
+	parent := sc.elems[eid].parent
+	// Resolve clip-path along the DOM parent chain while "inherit" is set.
+	for cur, steps := parent, 0; cur >= 0 && int(cur) < len(sc.elems) && steps <= maxNestingDepth; steps++ {
+		sp := sc.elems[cur].spec
+		if sp == nil {
+			break
+		}
+		if sp.bits&pbClipPathInherit != 0 {
+			cur = sc.elems[cur].parent
+			continue
+		}
+		if sp.bits&pbClipPath != 0 && sp.extra != nil {
+			clipID = sp.extra.clipID
+		}
+		break
+	}
+	// Resolve mask along the DOM parent chain while "inherit" is set.
+	for cur, steps := parent, 0; cur >= 0 && int(cur) < len(sc.elems) && steps <= maxNestingDepth; steps++ {
+		sp := sc.elems[cur].spec
+		if sp == nil {
+			break
+		}
+		if sp.bits&pbMaskInherit != 0 {
+			cur = sc.elems[cur].parent
+			continue
+		}
+		if sp.bits&pbMask != 0 && sp.extra != nil {
+			maskID = sp.extra.maskID
+		}
+		break
+	}
+	return clipID, maskID
+}
+
+// clipDefNeedsOBB reports whether defElem or any clip-path/mask directly
+// attached to defElem (transitively) depends on objectBoundingBox units.
+func (sc *scene) clipDefNeedsOBB(defElem svganim.ElemID, isMask bool) bool {
+	var seenBuf [16]svganim.ElemID
+	seen := seenBuf[:0]
+	var check func(id svganim.ElemID, mask bool, depth int) bool
+	check = func(id svganim.ElemID, mask bool, depth int) bool {
+		if id < 0 || int(id) >= len(sc.elems) || depth > maxNestingDepth {
+			return false
+		}
+		if slices.Contains(seen, id) {
+			return false
+		}
+		seen = append(seen, id)
+		if mask {
+			pm := sc.maskSpecs[id]
+			if pm.maskUnits == unitsObjectBoundingBox || pm.maskContentUnits == unitsObjectBoundingBox {
+				return true
+			}
+		} else {
+			if sc.clipSpecs[id].units == unitsObjectBoundingBox {
+				return true
+			}
+		}
+		sp := sc.elems[id].spec
+		if sp == nil {
+			return false
+		}
+		var defClipID, defMaskID string
+		if sp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
+			domClip, domMask := sc.domInheritedClipMask(id)
+			if sp.bits&pbClipPathInherit != 0 {
+				defClipID = domClip
+			}
+			if sp.bits&pbMaskInherit != 0 {
+				defMaskID = domMask
+			}
+		}
+		if sp.bits&pbClipPath != 0 && sp.extra != nil {
+			defClipID = sp.extra.clipID
+		}
+		if sp.bits&pbMask != 0 && sp.extra != nil {
+			defMaskID = sp.extra.maskID
+		}
+		if defClipID != "" {
+			if cElem, ok := sc.clips[defClipID]; ok && sc.elems[cElem].tag == "clipPath" {
+				if check(cElem, false, depth+1) {
+					return true
+				}
+			}
+		}
+		if mask && defMaskID != "" {
+			if mElem, ok := sc.clips[defMaskID]; ok && sc.elems[mElem].tag == "mask" {
+				if check(mElem, true, depth+1) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return check(defElem, isMask, 0)
+}
+
 type limitClipKey struct {
 	defElem svganim.ElemID
 	isMask  bool
 	world   rasterx.Matrix2D
+	bbox    svganim.Rect
+	hasBBox bool
 }
 
 // validateLimits checks that the static scene does not exceed maxNestingDepth
-// or maxExpandedElements (including forward <use> references, clips, and markers).
+// or maxExpandedElements (including forward <use> references, nested clips/masks, and markers).
 func (sc *scene) validateLimits() error {
 	if sc == nil || len(sc.roots) == 0 {
 		return nil
 	}
 	var ancStack []svganim.ElemID
+	var clipStack []svganim.ElemID
 	var seenClips map[limitClipKey]struct{}
 	expanded := 0
-	clipDepth := 0
 	markerDepth := 0
 	inClip := false
 
-	var walk func(eid svganim.ElemID, world rasterx.Matrix2D, markers [3]string, forceRender bool, depth int) error
-	walk = func(eid svganim.ElemID, world rasterx.Matrix2D, markers [3]string, forceRender bool, depth int) error {
+	var walk func(eid svganim.ElemID, world rasterx.Matrix2D, markers [3]string, inhClip, inhMask string, forceRender bool, depth int) error
+
+	var walkClipDef func(defElem svganim.ElemID, isMask bool, refWorld rasterx.Matrix2D, targetElem svganim.ElemID, depth int) error
+	walkClipDef = func(defElem svganim.ElemID, isMask bool, refWorld rasterx.Matrix2D, targetElem svganim.ElemID, depth int) error {
+		if slices.Contains(clipStack, defElem) {
+			return nil // cyclic clip/mask reference
+		}
+		var keyBBox svganim.Rect
+		var keyHasBBox bool
+		if sc.clipDefNeedsOBB(defElem, isMask) && targetElem >= 0 {
+			keyBBox, keyHasBBox = sc.elemLocalBounds(targetElem)
+		}
+		key := limitClipKey{defElem: defElem, isMask: isMask, world: refWorld, bbox: keyBBox, hasBBox: keyHasBBox}
+		if _, seen := seenClips[key]; seen {
+			return nil
+		}
+		if seenClips == nil {
+			seenClips = make(map[limitClipKey]struct{}, 4)
+		}
+		seenClips[key] = struct{}{}
+
+		if depth+1 > maxNestingDepth {
+			return ErrNestingDepth
+		}
+		expanded++
+		if expanded > maxExpandedElements {
+			return ErrExpansionLimit
+		}
+
+		def := &sc.elems[defElem]
+		if def.isDisplayNone() {
+			return nil
+		}
+		defXform := rasterx.Identity
+		if sp := def.spec; sp != nil && sp.extra != nil && sp.bits&pbTransform != 0 && !sp.extra.xformHasPct && sp.extra.xform != rasterx.Identity {
+			defXform = sp.extra.xform
+		}
+		defWorld := refWorld.Mult(defXform)
+		clipWorld := refWorld
+		if !isMask && sc.clipSpecs[defElem].units == unitsObjectBoundingBox {
+			if !keyHasBBox || keyBBox.W <= 0 || keyBBox.H <= 0 {
+				return nil
+			}
+			clipWorld = clipWorld.Translate(keyBBox.X, keyBBox.Y).Scale(keyBBox.W, keyBBox.H)
+		} else if isMask && sc.maskSpecs[defElem].maskContentUnits == unitsObjectBoundingBox {
+			if !keyHasBBox || keyBBox.W <= 0 || keyBBox.H <= 0 {
+				return nil
+			}
+			clipWorld = clipWorld.Translate(keyBBox.X, keyBBox.Y).Scale(keyBBox.W, keyBBox.H)
+		}
+		clipWorld = clipWorld.Mult(defXform)
+
+		// Resolve clip-path / mask on the <clipPath> or <mask> definition itself.
+		domClip, domMask := sc.domInheritedClipMask(defElem)
+		defClipID := ""
+		defMaskID := ""
+		if sp := def.spec; sp != nil {
+			if sp.bits&pbClipPathInherit != 0 {
+				defClipID = domClip
+			} else if sp.bits&pbClipPath != 0 && sp.extra != nil {
+				defClipID = sp.extra.clipID
+			}
+			if sp.bits&pbMaskInherit != 0 {
+				defMaskID = domMask
+			} else if sp.bits&pbMask != 0 && sp.extra != nil {
+				defMaskID = sp.extra.maskID
+			}
+		}
+
+		clipStack = append(clipStack, defElem)
+		ancStack = append(ancStack, defElem)
+		oldInClip := inClip
+		defer func() {
+			inClip = oldInClip
+			ancStack = ancStack[:len(ancStack)-1]
+			clipStack = clipStack[:len(clipStack)-1]
+		}()
+
+		if defClipID != "" {
+			if cElem, ok := sc.clips[defClipID]; ok && sc.elems[cElem].tag == "clipPath" {
+				if err := walkClipDef(cElem, false, defWorld, targetElem, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		if isMask && defMaskID != "" {
+			if mElem, ok := sc.clips[defMaskID]; ok && sc.elems[mElem].tag == "mask" {
+				if err := walkClipDef(mElem, true, defWorld, targetElem, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+
+		inClip = !isMask
+		for _, cid := range def.children {
+			if err := walk(cid, clipWorld, [3]string{}, defClipID, defMaskID, true, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	walk = func(eid svganim.ElemID, world rasterx.Matrix2D, markers [3]string, inhClip, inhMask string, forceRender bool, depth int) error {
 		if eid < 0 || int(eid) >= len(sc.elems) {
 			return nil
 		}
@@ -578,68 +958,46 @@ func (sc *scene) validateLimits() error {
 		ancStack = append(ancStack, eid)
 		defer func() { ancStack = ancStack[:len(ancStack)-1] }()
 
-		if sp := e.spec; sp != nil && sp.extra != nil {
-			ex := sp.extra
-			if sp.bits&pbMarkerStart != 0 {
-				markers[0] = ex.markers[0]
+		clipID := ""
+		maskID := ""
+		if sp := e.spec; sp != nil {
+			if sp.bits&pbClipPathInherit != 0 {
+				clipID = inhClip
+			} else if sp.bits&pbClipPath != 0 && sp.extra != nil {
+				clipID = sp.extra.clipID
 			}
-			if sp.bits&pbMarkerMid != 0 {
-				markers[1] = ex.markers[1]
+			if sp.bits&pbMaskInherit != 0 {
+				maskID = inhMask
+			} else if sp.bits&pbMask != 0 && sp.extra != nil {
+				maskID = sp.extra.maskID
 			}
-			if sp.bits&pbMarkerEnd != 0 {
-				markers[2] = ex.markers[2]
-			}
-			if sp.bits&pbTransform != 0 && !ex.xformHasPct && ex.xform != rasterx.Identity {
-				world = world.Mult(ex.xform)
-			}
-			if !inClip && clipDepth < 8 {
-				if sp.bits&pbClipPath != 0 && ex.clipID != "" {
-					if cElem, ok := sc.clips[ex.clipID]; ok && sc.elems[cElem].tag == "clipPath" {
-						key := limitClipKey{defElem: cElem, isMask: false, world: world}
-						if _, seen := seenClips[key]; !seen {
-							if seenClips == nil {
-								seenClips = make(map[limitClipKey]struct{}, 4)
-							}
-							seenClips[key] = struct{}{}
-							if depth+1 > maxNestingDepth {
-								return ErrNestingDepth
-							}
-							clipDepth++
-							inClip = true
-							ancStack = append(ancStack, cElem)
-							for _, cid := range sc.elems[cElem].children {
-								if err := walk(cid, world, [3]string{}, true, depth+1); err != nil {
-									return err
-								}
-							}
-							ancStack = ancStack[:len(ancStack)-1]
-							inClip = false
-							clipDepth--
-						}
-					}
+			if ex := sp.extra; ex != nil {
+				if sp.bits&pbMarkerStart != 0 {
+					markers[0] = ex.markers[0]
 				}
-				if sp.bits&pbMask != 0 && ex.maskID != "" {
-					if mElem, ok := sc.clips[ex.maskID]; ok && sc.elems[mElem].tag == "mask" {
-						key := limitClipKey{defElem: mElem, isMask: true, world: world}
-						if _, seen := seenClips[key]; !seen {
-							if seenClips == nil {
-								seenClips = make(map[limitClipKey]struct{}, 4)
-							}
-							seenClips[key] = struct{}{}
-							if depth+1 > maxNestingDepth {
-								return ErrNestingDepth
-							}
-							clipDepth++
-							ancStack = append(ancStack, mElem)
-							for _, cid := range sc.elems[mElem].children {
-								if err := walk(cid, world, [3]string{}, true, depth+1); err != nil {
-									return err
-								}
-							}
-							ancStack = ancStack[:len(ancStack)-1]
-							clipDepth--
-						}
-					}
+				if sp.bits&pbMarkerMid != 0 {
+					markers[1] = ex.markers[1]
+				}
+				if sp.bits&pbMarkerEnd != 0 {
+					markers[2] = ex.markers[2]
+				}
+				if sp.bits&pbTransform != 0 && !ex.xformHasPct && ex.xform != rasterx.Identity {
+					world = world.Mult(ex.xform)
+				}
+			}
+		}
+
+		if clipID != "" {
+			if cElem, ok := sc.clips[clipID]; ok && sc.elems[cElem].tag == "clipPath" {
+				if err := walkClipDef(cElem, false, world, eid, depth); err != nil {
+					return err
+				}
+			}
+		}
+		if !inClip && maskID != "" {
+			if mElem, ok := sc.clips[maskID]; ok && sc.elems[mElem].tag == "mask" {
+				if err := walkClipDef(mElem, true, world, eid, depth); err != nil {
+					return err
 				}
 			}
 		}
@@ -660,7 +1018,7 @@ func (sc *scene) validateLimits() error {
 			if e.geom.x != 0 || e.geom.y != 0 {
 				useWorld = world.Translate(e.geom.x, e.geom.y)
 			}
-			return walk(target, useWorld, markers, true, depth)
+			return walk(target, useWorld, markers, clipID, maskID, true, depth)
 		}
 
 		if e.geom != nil && e.geom.kind != geomNone && len(e.path) > 0 {
@@ -686,8 +1044,41 @@ func (sc *scene) validateLimits() error {
 						return ErrNestingDepth
 					}
 					ancStack = append(ancStack, mElem)
-					for _, cid := range sc.elems[mElem].children {
-						if err := walk(cid, world, [3]string{}, true, depth+1); err != nil {
+					mDef := &sc.elems[mElem]
+					mClipID, mMaskID := "", ""
+					if msp := mDef.spec; msp != nil {
+						if msp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
+							domClip, domMask := sc.domInheritedClipMask(mElem)
+							if msp.bits&pbClipPathInherit != 0 {
+								mClipID = domClip
+							}
+							if msp.bits&pbMaskInherit != 0 {
+								mMaskID = domMask
+							}
+						}
+						if msp.bits&pbClipPath != 0 && msp.extra != nil {
+							mClipID = msp.extra.clipID
+						}
+						if msp.bits&pbMask != 0 && msp.extra != nil {
+							mMaskID = msp.extra.maskID
+						}
+					}
+					if mClipID != "" {
+						if cElem, ok := sc.clips[mClipID]; ok && sc.elems[cElem].tag == "clipPath" {
+							if err := walkClipDef(cElem, false, world, mElem, depth+1); err != nil {
+								return err
+							}
+						}
+					}
+					if mMaskID != "" {
+						if mkElem, ok := sc.clips[mMaskID]; ok && sc.elems[mkElem].tag == "mask" {
+							if err := walkClipDef(mkElem, true, world, mElem, depth+1); err != nil {
+								return err
+							}
+						}
+					}
+					for _, cid := range mDef.children {
+						if err := walk(cid, world, [3]string{}, mClipID, mMaskID, true, depth+1); err != nil {
 							return err
 						}
 					}
@@ -698,7 +1089,7 @@ func (sc *scene) validateLimits() error {
 		}
 
 		for _, cid := range e.children {
-			if err := walk(cid, world, markers, forceRender, depth); err != nil {
+			if err := walk(cid, world, markers, clipID, maskID, forceRender, depth); err != nil {
 				return err
 			}
 		}
@@ -706,7 +1097,7 @@ func (sc *scene) validateLimits() error {
 	}
 
 	for _, rid := range sc.roots {
-		if err := walk(rid, rasterx.Identity, [3]string{}, false, 0); err != nil {
+		if err := walk(rid, rasterx.Identity, [3]string{}, "", "", false, 0); err != nil {
 			return err
 		}
 	}

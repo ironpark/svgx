@@ -48,6 +48,9 @@ func (c *iconCursor) addMarkers(tag string, p rasterx.Path, style pathStyle) err
 			if errors.Is(err, ErrExpansionLimit) || errors.Is(err, ErrNestingDepth) {
 				return err
 			}
+			if errors.Is(err, errUnresolvedUse) {
+				c.sawUnresolvedUse = true
+			}
 			return nil
 		}
 		if style.clip != nil {
@@ -71,10 +74,24 @@ const (
 // so placement at each vertex only performs matrix math.
 type parsedMarker struct {
 	refX, refY  float64
+	w, h        float64
+	viewBox     [4]float64
+	hasViewBox  bool
 	sx, sy      float64
 	strokeUnits bool
 	orientKind  markerOrientKind
 	angleRad    float64
+}
+
+func (pm *parsedMarker) recomputeScale() {
+	if pm.hasViewBox && pm.viewBox[2] > 0 && pm.viewBox[3] > 0 {
+		// Meet: the box's shape kept, its larger side filling the marker.
+		// refX and refY are already in the marker's viewBox coordinate system (SVG 1.1 §11.6.2).
+		s := min(pm.w/pm.viewBox[2], pm.h/pm.viewBox[3])
+		pm.sx, pm.sy = s, s
+	} else {
+		pm.sx, pm.sy = 1.0, 1.0
+	}
 }
 
 func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
@@ -108,20 +125,16 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 			}
 		}
 	}
-	sx, sy := 1.0, 1.0
-	if boxN == 4 && box[2] > 0 && box[3] > 0 {
-		// Meet: the box's shape kept, its larger side filling the marker.
-		// refX and refY are already in the marker's viewBox coordinate system (SVG 1.1 §11.6.2).
-		s := min(w/box[2], h/box[3])
-		sx, sy = s, s
-	}
 	pm := parsedMarker{
 		refX:        refX,
 		refY:        refY,
-		sx:          sx,
-		sy:          sy,
+		w:           w,
+		h:           h,
+		viewBox:     box,
+		hasViewBox:  boxN == 4,
 		strokeUnits: strokeUnits,
 	}
+	pm.recomputeScale()
 	switch orient {
 	case "auto":
 		pm.orientKind = markerOrientAuto
@@ -129,8 +142,9 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 		pm.orientKind = markerOrientAutoStartReverse
 	default:
 		pm.orientKind = markerOrientFixed
-		deg, _ := strconv.ParseFloat(strings.TrimSuffix(orient, "deg"), 64)
-		pm.angleRad = deg * math.Pi / 180
+		if rad, err := parseAngleRad(orient); err == nil {
+			pm.angleRad = rad
+		}
 	}
 	return pm
 }

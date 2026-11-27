@@ -4,8 +4,10 @@
 package svgx
 
 import (
+	"errors"
 	"image"
 	"image/color"
+	"slices"
 
 	"golang.org/x/image/math/fixed"
 
@@ -83,13 +85,23 @@ func (c *iconCursor) compileClipChain(u, stop *clipUse, m rasterx.Matrix2D) (*cl
 // compileClip places u's shapes in the user space m of the element naming
 // it.
 func (c *iconCursor) compileClip(u *clipUse, m rasterx.Matrix2D) error {
+	if slices.Contains(c.clipStack, u.def) {
+		u.paths = nil
+		return nil // cyclic clip/mask reference
+	}
 	key := compiledClipKey{def: u.def, m: m}
 	if cached, ok := c.compiledClips[key]; ok {
 		u.paths = cached
 		return nil
 	}
+	c.clipStack = append(c.clipStack, u.def)
 	paths, err := c.expandCaptured(u.def, m, false)
+	c.clipStack = c.clipStack[:len(c.clipStack)-1]
 	if err != nil {
+		if errors.Is(err, errUnresolvedUse) {
+			c.sawUnresolvedUse = true
+			return nil
+		}
 		return err
 	}
 	if !u.def.mask {
@@ -263,6 +275,48 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 			}
 			return res
 		}
+	}
+
+	// Multi-shape clipPath: use exact geometric union rasterizer.
+	if !u.def.mask && len(u.paths) > 1 {
+		if p.union == nil {
+			p.union = rasterx.NewUnionRasterizer(b.Dx(), b.Dy())
+		} else {
+			p.union.Reset(b.Dx(), b.Dy())
+		}
+		ur := p.union
+		for i := range u.paths {
+			sp := &u.paths[i]
+			ur.AddPath(sp.Path, t.Mult(sp.m), sp.UseNonZeroWinding)
+		}
+		areaLocal := ur.Bounds()
+		if parent.set {
+			areaLocal = areaLocal.Intersect(parent.rect)
+		}
+		if areaLocal.Empty() {
+			res := clipResult{set: true, empty: true}
+			if cache != nil {
+				cache[u] = res
+			}
+			return res
+		}
+		mask := p.allocAlpha(areaLocal, false)
+		ur.Rasterize(mask)
+		if parent.set && parent.mask != nil {
+			w := mask.Rect.Dx()
+			for y := mask.Rect.Min.Y; y < mask.Rect.Max.Y; y++ {
+				mRow := mask.Pix[mask.PixOffset(mask.Rect.Min.X, y) : mask.PixOffset(mask.Rect.Min.X, y)+w]
+				pRow := parent.mask.Pix[parent.mask.PixOffset(mask.Rect.Min.X, y) : parent.mask.PixOffset(mask.Rect.Min.X, y)+w]
+				for x := range w {
+					mRow[x] = uint8((uint32(mRow[x])*uint32(pRow[x]) + 127) / 255)
+				}
+			}
+		}
+		res := clipResult{set: true, rect: mask.Rect, mask: mask}
+		if cache != nil {
+			cache[u] = res
+		}
+		return res
 	}
 
 	if p.clips == nil {
