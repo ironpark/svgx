@@ -111,8 +111,8 @@ func buildPoly(dst *rasterx.Path, pts []float64, closed bool) {
 }
 
 func buildPathString(dst *rasterx.Path, d string) error {
-	var pc pathCursor
-	err := pc.CompilePath(d)
+	var pc pathParser
+	err := pc.compilePath(d)
 	if len(pc.Path) > 0 {
 		*dst = append(*dst, pc.Path...)
 	}
@@ -216,10 +216,10 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		} else {
 			g.kind = geomPolygon
 		}
-		var pc pathCursor
+		var pc pathParser
 		for _, attr := range attrs {
 			if attr.Name.Local == "points" {
-				err = pc.GetPoints(attr.Value)
+				err = pc.readPoints(attr.Value)
 				if err == nil && len(pc.points)%2 != 0 {
 					err = errors.New("polygon has odd number of points")
 				}
@@ -238,13 +238,13 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		for _, attr := range attrs {
 			if attr.Name.Local == "d" {
 				g.d = attr.Value
-				var pc pathCursor
-				err = pc.CompilePath(attr.Value)
+				var pc pathParser
+				err = pc.compilePath(attr.Value)
 				if len(pc.Path) > 0 {
 					p = append(p, pc.Path...)
 				}
 				if err != nil {
-					// Legacy swallows CompilePath errors and keeps whatever partial
+					// Legacy swallows compilePath errors and keeps whatever partial
 					// path was accumulated before the error.
 					return g, p
 				}

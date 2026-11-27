@@ -18,24 +18,6 @@ import (
 // of the svg element.
 var unitSuffixes = []string{"cm", "mm", "px", "pt"}
 
-func parseColorValue(v string) (uint8, error) {
-	v = strings.TrimSpace(v)
-	if before, ok := strings.CutSuffix(v, "%"); ok {
-		n, err := strconv.Atoi(strings.TrimSpace(before))
-		if err != nil {
-			return 0, err
-		}
-		n = max(0, min(n, 100))
-		return uint8(n * 0xFF / 100), nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, err
-	}
-	n = max(0, min(n, 255))
-	return uint8(n), nil
-}
-
 // trimSuffixes removes unitSuffixes from any number that is not just numeric
 func trimSuffixes(a string) (b string) {
 	if a == "" || (a[len(a)-1] >= '0' && a[len(a)-1] <= '9') {

@@ -14,8 +14,8 @@ import (
 	"github.com/ironpark/svgx/internal/rasterx"
 )
 
-// pathCursor is used to parse SVG format path strings into a rasterx Path
-type pathCursor struct {
+// pathParser is used to parse SVG format path strings into a rasterx Path
+type pathParser struct {
 	rasterx.Path
 	placeX, placeY         float64
 	cntlPtX, cntlPtY       float64
@@ -30,8 +30,8 @@ var (
 	errCommandUnknown = errors.New("unknown command")
 )
 
-// ReadFloat reads a floating point value and adds it to the cursor's points slice.
-func (c *pathCursor) ReadFloat(numStr string) error {
+// readFloat reads a floating point value and adds it to the cursor's points slice.
+func (c *pathParser) readFloat(numStr string) error {
 	var last int
 	isFirst := true
 	hasExp := false
@@ -62,9 +62,9 @@ func (c *pathCursor) ReadFloat(numStr string) error {
 	return nil
 }
 
-// GetPoints reads a set of floating point values from the SVG format number string,
+// readPoints reads a set of floating point values from the SVG format number string,
 // and add them to the cursor's points slice.
-func (c *pathCursor) GetPoints(dataPoints string) error {
+func (c *pathParser) readPoints(dataPoints string) error {
 	lastIndex := -1
 	c.points = c.points[0:0]
 	lr := ' '
@@ -72,7 +72,7 @@ func (c *pathCursor) GetPoints(dataPoints string) error {
 		isExpSign := (r == '-' || r == '+') && (lr == 'e' || lr == 'E')
 		if !unicode.IsNumber(r) && r != '.' && !isExpSign && r != 'e' && r != 'E' {
 			if lastIndex != -1 {
-				if err := c.ReadFloat(dataPoints[lastIndex:i]); err != nil {
+				if err := c.readFloat(dataPoints[lastIndex:i]); err != nil {
 					return err
 				}
 			}
@@ -87,30 +87,17 @@ func (c *pathCursor) GetPoints(dataPoints string) error {
 		lr = r
 	}
 	if lastIndex != -1 && lastIndex != len(dataPoints) {
-		if err := c.ReadFloat(dataPoints[lastIndex:]); err != nil {
+		if err := c.readFloat(dataPoints[lastIndex:]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// EllipseAt adds a path of an elipse centered at cx, cy of radius rx and ry
-// to the pathCursor
-func (c *pathCursor) EllipseAt(cx, cy, rx, ry float64) {
-	c.placeX, c.placeY = cx+rx, cy
-	c.points = c.points[0:0]
-	c.points = append(c.points, rx, ry, 0.0, 1.0, 0.0, c.placeX, c.placeY)
-	c.Path.Start(fixed.Point26_6{
-		X: fixed.Int26_6(c.placeX * 64),
-		Y: fixed.Int26_6(c.placeY * 64)})
-	c.placeX, c.placeY = rasterx.AddArc(c.points, cx, cy, c.placeX, c.placeY, &c.Path)
-	c.Path.Stop(true)
-}
-
-// AddArcFromA adds a path of an arc element to the cursor path to the pathCursor:
+// addArc adds a path of an arc element to the cursor path to the pathParser:
 // points are the arc's own seven, which a command of several arcs has after
 // those of the arcs before it.
-func (c *pathCursor) AddArcFromA(points []float64) {
+func (c *pathParser) addArc(points []float64) {
 	// SVG 1.1 Appendix F.6.2: coincident endpoints omit the arc; zero radii draw a straight line;
 	// negative radii use their absolute values.
 	if c.placeX == points[5] && c.placeY == points[6] {
@@ -128,10 +115,10 @@ func (c *pathCursor) AddArcFromA(points []float64) {
 	c.placeX, c.placeY = rasterx.AddArc(points, cx, cy, c.placeX, c.placeY, &c.Path)
 }
 
-// CompilePath translates the svgPath description string into a rasterx path.
+// compilePath translates the svgPath description string into a rasterx path.
 // All valid SVG path elements are interpreted to rasterx equivalents.
-// The resulting path element is stored in the pathCursor.
-func (c *pathCursor) CompilePath(svgPath string) error {
+// The resulting path element is stored in the pathParser.
+func (c *pathParser) compilePath(svgPath string) error {
 	c.init()
 	lastIndex := -1
 	for i, v := range svgPath {
@@ -156,14 +143,14 @@ func reflect(px, py, rx, ry float64) (x, y float64) {
 	return px*2 - rx, py*2 - ry
 }
 
-func (c *pathCursor) valsToAbs(last float64) {
+func (c *pathParser) valsToAbs(last float64) {
 	for i := 0; i < len(c.points); i++ {
 		last += c.points[i]
 		c.points[i] = last
 	}
 }
 
-func (c *pathCursor) pointsToAbs(sz int) {
+func (c *pathParser) pointsToAbs(sz int) {
 	lastX := c.placeX
 	lastY := c.placeY
 	for j := 0; j < len(c.points); j += sz {
@@ -176,7 +163,7 @@ func (c *pathCursor) pointsToAbs(sz int) {
 	}
 }
 
-func (c *pathCursor) hasSetsOrMore(sz int, rel bool) bool {
+func (c *pathParser) hasSetsOrMore(sz int, rel bool) bool {
 	if !(len(c.points) >= sz && len(c.points)%sz == 0) {
 		return false
 	}
@@ -186,7 +173,7 @@ func (c *pathCursor) hasSetsOrMore(sz int, rel bool) bool {
 	return true
 }
 
-func (c *pathCursor) reflectControlQuad() {
+func (c *pathParser) reflectControlQuad() {
 	switch c.lastKey {
 	case 'q', 'Q', 'T', 't':
 		c.cntlPtX, c.cntlPtY = reflect(c.placeX, c.placeY, c.cntlPtX, c.cntlPtY)
@@ -195,7 +182,7 @@ func (c *pathCursor) reflectControlQuad() {
 	}
 }
 
-func (c *pathCursor) reflectControlCube() {
+func (c *pathParser) reflectControlCube() {
 	switch c.lastKey {
 	case 'c', 'C', 's', 'S':
 		c.cntlPtX, c.cntlPtY = reflect(c.placeX, c.placeY, c.cntlPtX, c.cntlPtY)
@@ -206,9 +193,9 @@ func (c *pathCursor) reflectControlCube() {
 
 // addSeg decodes an SVG seqment string into equivalent raster path commands saved
 // in the cursor's Path
-func (c *pathCursor) addSeg(segString string) error {
+func (c *pathParser) addSeg(segString string) error {
 	// Parse the string describing the numeric points in SVG format
-	if err := c.GetPoints(segString[1:]); err != nil {
+	if err := c.readPoints(segString[1:]); err != nil {
 		return err
 	}
 	l := len(c.points)
@@ -374,7 +361,7 @@ func (c *pathCursor) addSeg(segString string) error {
 				c.points[i+5] += c.placeX
 				c.points[i+6] += c.placeY
 			}
-			c.AddArcFromA(c.points[i:])
+			c.addArc(c.points[i:])
 		}
 	default:
 		return errCommandUnknown
@@ -384,7 +371,7 @@ func (c *pathCursor) addSeg(segString string) error {
 	return nil
 }
 
-func (c *pathCursor) init() {
+func (c *pathParser) init() {
 	c.placeX = 0.0
 	c.placeY = 0.0
 	c.points = c.points[0:0]

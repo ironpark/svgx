@@ -20,16 +20,19 @@ type gradTableKey struct {
 	opacity float64
 }
 
-// painter is what an icon is drawn with: a Dasher over a ScannerGV, and
+// painter is what a document is drawn with: a Dasher over a ScannerGV, and
 // what drawing keeps between paths and drawings so as not to make it
-// again. It draws one icon at a time.
+// again. It draws one doc at a time.
 type painter struct {
-	Scanner *rasterx.ScannerGV
-	Dasher  *rasterx.Dasher
+	scanner *rasterx.ScannerGV
+	dasher  *rasterx.Dasher
 
 	// currentColor is the resolved CSS color for paint{current: true} and
 	// currentColor gradient stops during the active draw call. nil means black.
 	currentColor color.Color
+	// evalOpts holds the options of the draw call in progress, so that taking
+	// their address does not allocate.
+	evalOpts evalOptions
 	// gradCache caches resolved copies of gradients whose stops reference currentColor.
 	gradCache map[gradCacheKey]*rasterx.Gradient
 	// gradTables caches decoded stop tables per (gradient, opacity).
@@ -69,20 +72,21 @@ type painter struct {
 // in dest; see rasterx.ScannerGV.
 func newPainter(width, height int, dest *image.RGBA, targ image.Rectangle) *painter {
 	s := rasterx.NewScannerGV(width, height, dest, targ)
-	return &painter{Scanner: s, Dasher: rasterx.NewDasher(width, height, s)}
+	return &painter{scanner: s, dasher: rasterx.NewDasher(width, height, s)}
 }
 
 // Release lets go of the target and of the last paints, which may hold a
 // mask, so that p can be kept for another drawing.
-func (p *painter) Release() {
-	p.Scanner.Dest = nil
-	p.Scanner.DestAlpha = nil
-	p.Scanner.SetAlphaMask(nil)
-	p.Scanner.SetClip(image.Rectangle{})
-	p.Scanner.SetCoverageScale(1)
-	p.Scanner.SetPaint(rasterx.Paint{})
-	p.Dasher.EndDraw()
+func (p *painter) release() {
+	p.scanner.Dest = nil
+	p.scanner.DestAlpha = nil
+	p.scanner.SetAlphaMask(nil)
+	p.scanner.SetClip(image.Rectangle{})
+	p.scanner.SetCoverageScale(1)
+	p.scanner.SetPaint(rasterx.Paint{})
+	p.dasher.EndDraw()
 	p.currentColor = nil
+	p.evalOpts = evalOptions{}
 	p.alphaUsed = 0
 	p.groupDepth = 0
 	if len(p.clipMasks) > 256 {
@@ -124,7 +128,7 @@ func (p *painter) Release() {
 		p.dash = nil
 	}
 	if p.clips != nil {
-		p.clips.Release()
+		p.clips.release()
 	}
 	if p.union != nil {
 		p.union.Release()

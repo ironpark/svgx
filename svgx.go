@@ -1,129 +1,155 @@
 // Copyright 2026 The ggfx Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package svgx parses and rasterizes SVG documents on the CPU into *image.RGBA.
+// Package svgx parses and rasterizes SVG documents on the CPU.
 //
 // It supports a rich subset of SVG 1.1 along with SMIL and CSS animations,
 // CSS stylesheets, currentColor, clipPath, mask, marker, programmatic node
 // overrides (including stroke path trimming), deterministic cross-architecture
-// rasterization, and a compact binary cache format for static plain-color icons.
+// rasterization, and a compact versioned binary cache format.
 package svgx
 
 import (
+	"encoding"
 	"errors"
 	"fmt"
-	"image"
 	"io"
-	"sync"
+	"strings"
+
+	"github.com/ironpark/svgx/internal/rasterx"
+	"github.com/ironpark/svgx/internal/svganim"
 )
 
-// Document is a parsed SVG document. Its methods can be called concurrently
-// from multiple goroutines.
+const (
+	// DefaultMaxNestingDepth is the nesting limit Parse applies: the deepest
+	// allowed chain of XML elements and <use>/<clipPath>/<mask>/<marker>
+	// expansion.
+	DefaultMaxNestingDepth = 256
+	// DefaultMaxExpandedElements is the expansion budget Parse applies: the
+	// most elements that <use>, <clipPath>, <mask>, and <marker> expansion may
+	// produce in a document or in one frame.
+	DefaultMaxExpandedElements = 65536
+)
+
+var (
+	// ErrNestingDepth is returned by Parse and Draw when element nesting or
+	// <use> chaining exceeds the document's nesting limit.
+	ErrNestingDepth = errors.New("svgx: element nesting depth limit exceeded")
+	// ErrExpansionLimit is returned by Parse and Draw when amplified elements
+	// produced by <use>, <clipPath>, <mask>, or <marker> expansion exceed the
+	// document's expansion budget. Work proportional to direct source size,
+	// target pixel area, or CSS matching is not covered by this limit.
+	ErrExpansionLimit = errors.New("svgx: expanded element limit exceeded")
+)
+
+// limits are the untrusted-input bounds a Document was parsed with. They hold
+// at parse time and again on every evaluation, since animation can change
+// what a <use> or marker expands to.
+type limits struct {
+	depth    int
+	expanded int
+}
+
+func defaultLimits() limits {
+	return limits{depth: DefaultMaxNestingDepth, expanded: DefaultMaxExpandedElements}
+}
+
+// ParseOptions configures ParseWithOptions. The zero value is what Parse uses.
+type ParseOptions struct {
+	// MaxNestingDepth bounds element nesting and <use>/<clipPath>/<mask>/<marker>
+	// chaining, at parse time and on every draw. Zero means
+	// DefaultMaxNestingDepth.
+	MaxNestingDepth int
+	// MaxExpandedElements bounds the elements that <use>, <clipPath>, <mask>,
+	// and <marker> expansion may produce, at parse time and on every draw.
+	// Zero means DefaultMaxExpandedElements.
+	MaxExpandedElements int
+}
+
+func (o *ParseOptions) limits() limits {
+	lim := defaultLimits()
+	if o == nil {
+		return lim
+	}
+	if o.MaxNestingDepth > 0 {
+		lim.depth = o.MaxNestingDepth
+	}
+	if o.MaxExpandedElements > 0 {
+		lim.expanded = o.MaxExpandedElements
+	}
+	return lim
+}
+
+// Document is a parsed SVG document. It is immutable once parsed: its methods
+// can be called concurrently from multiple goroutines. The zero value is an
+// empty document that draws nothing.
 type Document struct {
-	icon *svgIcon
+	limits  limits
+	viewBox struct{ X, Y, W, H float64 }
+	grads   map[string]*rasterx.Gradient
+	defs    map[string][]definition
+	paths   []svgPath
+	clips   map[string]*captured // clipPath and mask elements, by id
+	markers map[string]*captured // marker elements, by id
+	classes map[string][]svganim.Decl
+
+	scene               *scene
+	usesCurrentColor    bool
+	gradHasCurrentColor bool
 }
 
-// Parse reads an SVG document from r. It fails on elements or path commands
-// it cannot draw rather than silently dropping them.
+var (
+	_ encoding.BinaryMarshaler   = (*Document)(nil)
+	_ encoding.BinaryUnmarshaler = (*Document)(nil)
+	_ encoding.BinaryAppender    = (*Document)(nil)
+)
+
+// Parse reads an SVG document from r with the default limits. It fails on
+// elements or path commands it cannot draw rather than silently dropping them.
 func Parse(r io.Reader) (*Document, error) {
-	icon, err := readIconStream(r)
-	if err != nil {
-		if errors.Is(err, ErrNestingDepth) || errors.Is(err, ErrExpansionLimit) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("svgx: %w", err)
-	}
-	return &Document{icon: icon}, nil
+	return ParseWithOptions(r, nil)
 }
 
-// MarshalBinary encodes a parsed document into a compact, versioned binary
-// form that can be restored with UnmarshalBinary without re-parsing XML.
-// It supports static documents made of shapes painted in plain colors or
-// currentColor; documents with gradients, clip paths, masks, markers, or
-// animations return ErrNoBinaryForm.
-func (d *Document) MarshalBinary() ([]byte, error) {
-	var icon *svgIcon
-	if d != nil {
-		icon = d.icon
-	}
-	if icon == nil {
-		icon = &svgIcon{}
-	}
-	b, err := icon.AppendBinary(nil)
+// ParseWithOptions is Parse with opts; a nil opts is the same as Parse.
+func ParseWithOptions(r io.Reader, opts *ParseOptions) (*Document, error) {
+	d, err := parseDocument(r, opts.limits())
 	if err != nil {
-		if errors.Is(err, ErrNoBinaryForm) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("svgx: %w", err)
+		return nil, wrapErr(err)
 	}
-	return b, nil
+	return d, nil
 }
 
-// UnmarshalBinary restores a Document previously encoded by MarshalBinary.
-func (d *Document) UnmarshalBinary(data []byte) error {
-	icon, err := readBinary(data)
-	if err != nil {
+// wrapErr marks err as coming from this package. Sentinel errors and errors
+// that already carry the package prefix pass through unchanged, so errors.Is
+// and == both keep working on ErrNestingDepth and the like.
+func wrapErr(err error) error {
+	if err == nil || strings.HasPrefix(err.Error(), "svgx: ") {
 		return err
 	}
-	d.icon = icon
-	return nil
+	return fmt.Errorf("svgx: %w", err)
 }
 
 // ViewBox returns the document's user-space viewBox rectangle.
-func (d *Document) ViewBox() (x, y, width, height float64) {
-	if d == nil || d.icon == nil {
-		return 0, 0, 0, 0
+func (d *Document) ViewBox() Rect {
+	if d == nil {
+		return Rect{}
 	}
-	b := d.icon.ViewBox
-	return b.X, b.Y, b.W, b.H
+	return Rect(d.viewBox)
 }
 
-// Draw draws the document's static base rendering onto dst, with m mapping
-// document user space to dst pixels. It discards any draw-time limit error;
-// use DrawErr to observe ErrNestingDepth or ErrExpansionLimit.
-func (d *Document) Draw(dst *image.RGBA, m Matrix) {
-	_ = d.DrawErr(dst, m)
-}
-
-// DrawErr draws the document's static base rendering onto dst, with m mapping
-// document user space to dst pixels. If evaluation exceeds the nesting or
-// expansion limit (returning ErrNestingDepth or ErrExpansionLimit), dst is
-// left untouched, Bounds reports false for that state, and subsequent
-// under-budget frames render normally.
-func (d *Document) DrawErr(dst *image.RGBA, m Matrix) error {
-	if d == nil || d.icon == nil || dst == nil {
-		return nil
+// FitMatrix returns the matrix that maps the document's viewBox into a
+// width-by-height pixel rectangle at the origin, scaled uniformly and
+// centered, as preserveAspectRatio="xMidYMid meet" does. It is the identity
+// for a document without a viewBox or for a non-positive size.
+func (d *Document) FitMatrix(width, height float64) Matrix {
+	vb := d.ViewBox()
+	var m Matrix
+	if !(vb.W > 0 && vb.H > 0 && width > 0 && height > 0) {
+		return m
 	}
-	b := dst.Bounds()
-	if b.Empty() {
-		return nil
-	}
-	p := getPainter()
-	p.Scanner.Dest, p.Scanner.Targ = dst, b
-	p.Dasher.SetBounds(b.Dx(), b.Dy())
-	err := d.icon.DrawTransformedErr(p, 1, m.toRasterx())
-	// Release dst and any retained masks before returning the painter to the pool.
-	p.Release()
-	putPainter(p)
-	if err != nil {
-		if errors.Is(err, ErrNestingDepth) || errors.Is(err, ErrExpansionLimit) {
-			return err
-		}
-		return fmt.Errorf("svgx: %w", err)
-	}
-	return nil
-}
-
-var painterPool = sync.Pool{
-	New: func() any {
-		return newPainter(0, 0, nil, image.Rectangle{})
-	},
-}
-
-func getPainter() *painter {
-	return painterPool.Get().(*painter)
-}
-
-func putPainter(p *painter) {
-	painterPool.Put(p)
+	s := min(width/vb.W, height/vb.H)
+	m.Translate(-vb.X, -vb.Y)
+	m.Scale(s, s)
+	m.Translate((width-vb.W*s)/2, (height-vb.H*s)/2)
+	return m
 }

@@ -23,7 +23,7 @@ func drawn(t *testing.T, doc string, w, h int, geoM func(*svgx.Matrix)) *image.R
 	var g svgx.Matrix
 	geoM(&g)
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	d.Draw(img, g)
+	d.Draw(img, g, staticOpts)
 	return img
 }
 

@@ -44,7 +44,7 @@ func TestSceneDifferentialMatchesLegacyGoldens(t *testing.T) {
 func TestSceneDifferentialMatchesBinaryDocs(t *testing.T) {
 	for i, src := range binaryDocs {
 		d := parse(t, src)
-		x, y, _, _ := d.ViewBox()
+		x, y, _, _ := viewBox(d)
 		var g svgx.Matrix
 		g.Translate(-x, -y)
 		g.Scale(3.7, 3.7)

@@ -21,8 +21,6 @@ import (
 	"image/color"
 	"strings"
 	"testing"
-
-	"github.com/ironpark/svgx/internal/rasterx"
 )
 
 // Issue #2649
@@ -34,15 +32,16 @@ func TestDrawTransformedUserSpaceGradient(t *testing.T) {
 <rect x="0" y="0" width="1000" height="1000" fill="url(#g)"/>
 </svg>`
 
-	icon, err := readIconStream(strings.NewReader(svg))
+	icon, err := Parse(strings.NewReader(svg))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	const w, h = 100, 100
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	icon.Transform = rasterx.Matrix2D{A: 0.1, D: 0.1}
-	icon.Draw(newPainter(w, h, img, img.Bounds()), 1)
+	if err := icon.Draw(img, NewMatrix(0.1, 0, 0, 0.1, 0, 0), staticOpts); err != nil {
+		t.Fatal(err)
+	}
 
 	// The gradient center (500, 500) in user space maps to (50, 50).
 	if r, _, _, _ := img.At(50, 50).RGBA(); r>>8 < 0xc0 {
@@ -60,14 +59,16 @@ func TestScaleWithOneArgument(t *testing.T) {
 <g transform="scale(0.5)"><rect x="0" y="0" width="100" height="100" fill="#FF0000"/></g>
 </svg>`
 
-	icon, err := readIconStream(strings.NewReader(svg))
+	icon, err := Parse(strings.NewReader(svg))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	const w, h = 100, 100
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	icon.Draw(newPainter(w, h, img, img.Bounds()), 1)
+	if err := icon.Draw(img, Matrix{}, staticOpts); err != nil {
+		t.Fatal(err)
+	}
 
 	// The rectangle covers (0, 0)-(50, 50) after the scale.
 	for _, tc := range []struct {
@@ -109,12 +110,12 @@ func TestReadIconStreamCyclicUse(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			icon, err := readIconStream(strings.NewReader(tc.svg))
+			icon, err := Parse(strings.NewReader(tc.svg))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := len(icon.SVGPaths), 0; got != want {
-				t.Errorf("len(icon.SVGPaths): got: %d, want: %d", got, want)
+			if got, want := len(icon.paths), 0; got != want {
+				t.Errorf("len(icon.paths): got: %d, want: %d", got, want)
 			}
 		})
 	}
@@ -132,7 +133,7 @@ func TestReadIconStreamNestedUse(t *testing.T) {
 	}
 	fmt.Fprintf(&svg, `</defs><use href="#g%d"/></svg>`, n)
 
-	_, err := readIconStream(strings.NewReader(svg.String()))
+	_, err := Parse(strings.NewReader(svg.String()))
 	if !errors.Is(err, ErrExpansionLimit) {
 		t.Errorf("ReadIconStream: got err=%v, want %v", err, ErrExpansionLimit)
 	}
@@ -145,12 +146,12 @@ func TestReadIconStreamUse(t *testing.T) {
 <use href="#a" x="1" y="2"/>
 </svg>`
 
-	icon, err := readIconStream(strings.NewReader(svg))
+	icon, err := Parse(strings.NewReader(svg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := len(icon.SVGPaths), 2; got != want {
-		t.Errorf("len(icon.SVGPaths): got: %d, want: %d", got, want)
+	if got, want := len(icon.paths), 2; got != want {
+		t.Errorf("len(icon.paths): got: %d, want: %d", got, want)
 	}
 }
 
@@ -195,14 +196,14 @@ func TestParseSVGColorEmptyComponent(t *testing.T) {
 // Stops keep the document's order, each offset clamped to [0, 1] and to
 // the one before.
 func TestGradientStopOffsets(t *testing.T) {
-	icon, err := readIconStream(strings.NewReader(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs>
+	icon, err := Parse(strings.NewReader(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs>
 <linearGradient id="g"><stop offset="-0.5" stop-color="#100"/><stop offset="0.6" stop-color="#200"/><stop offset="0.3" stop-color="#300"/><stop offset="60%" stop-color="#400"/><stop offset="2" stop-color="#500"/></linearGradient>
 </defs><rect width="10" height="10" fill="url(#g)"/></svg>`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, s := range icon.Grads["g"].Stops {
+	for _, s := range icon.grads["g"].Stops {
 		got = append(got, fmt.Sprintf("%v@%v", s.StopColor, s.Offset))
 	}
 	want := []string{"{17 0 0 255}@0", "{34 0 0 255}@0.6", "{51 0 0 255}@0.6", "{68 0 0 255}@0.6", "{85 0 0 255}@1"}
@@ -237,7 +238,7 @@ func TestParseSVGColorCaseClampAndUnresolvedURL(t *testing.T) {
 }
 
 func TestReadBinaryRejectsUnknownFlags(t *testing.T) {
-	icon, err := readIconStream(strings.NewReader(`<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#f00"/></svg>`))
+	icon, err := Parse(strings.NewReader(`<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#f00"/></svg>`))
 	if err != nil {
 		t.Fatal(err)
 	}

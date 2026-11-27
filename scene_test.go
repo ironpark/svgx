@@ -19,7 +19,7 @@ import (
 
 func drawOpts(d *svgx.Document, r image.Rectangle, g svgx.Matrix, opts *svgx.DrawOptions) *image.RGBA {
 	dst := image.NewRGBA(r)
-	d.DrawWith(dst, g, opts)
+	d.Draw(dst, g, opts)
 	return dst
 }
 
@@ -621,7 +621,7 @@ func TestRendererLifecycleAndEqualityHelpers(t *testing.T) {
 	got := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	r.Draw(got, g, opts)
 	if !bytes.Equal(want.Pix, got.Pix) {
-		t.Error("Renderer.Draw differs from Document.DrawWith")
+		t.Error("Renderer.Draw differs from Document.Draw")
 	}
 	r.Release()
 	// Drawing again after Release must still work cleanly.
@@ -647,7 +647,7 @@ func TestRendererLifecycleAndEqualityHelpers(t *testing.T) {
 	}
 }
 
-func TestConcurrentDrawWithAndQueriesRaceSafe(t *testing.T) {
+func TestConcurrentDrawAndQueriesRaceSafe(t *testing.T) {
 	d := parse(t, svgDoc("0 0 100 100", `
 <defs>
   <clipPath id="cp"><circle id="cc" cx="50" cy="50" r="40"/></clipPath>
@@ -709,7 +709,7 @@ func TestSMILAnimationsEndToEndPixels(t *testing.T) {
 	img0 := drawOpts(dAnim, bounds, svgx.Matrix{}, o0)
 	ren0 := drawRenderer(ren, bounds, svgx.Matrix{}, o0)
 	if !bytes.Equal(img0.Pix, ren0.Pix) {
-		t.Error("t=0: Renderer.Draw differs from DrawWith")
+		t.Error("t=0: Renderer.Draw differs from Draw")
 	}
 	if px := img0.RGBAAt(50, 50); px != (color.RGBA{255, 0, 0, 255}) {
 		t.Errorf("t=0 center = %v, want opaque red", px)
@@ -723,7 +723,7 @@ func TestSMILAnimationsEndToEndPixels(t *testing.T) {
 	imgMid := drawOpts(dAnim, bounds, svgx.Matrix{}, oMid)
 	renMid := drawRenderer(ren, bounds, svgx.Matrix{}, oMid)
 	if !bytes.Equal(imgMid.Pix, renMid.Pix) {
-		t.Error("t=500ms: Renderer.Draw differs from DrawWith")
+		t.Error("t=500ms: Renderer.Draw differs from Draw")
 	}
 	if px := imgMid.RGBAAt(65, 50); px.A < 180 || px.A > 205 || px.R < 80 || px.B < 80 || px.G != 0 {
 		t.Errorf("t=500ms at (65,50) = %v, want semi-transparent purple", px)
@@ -737,7 +737,7 @@ func TestSMILAnimationsEndToEndPixels(t *testing.T) {
 	imgEnd := drawOpts(dAnim, bounds, svgx.Matrix{}, oEnd)
 	renEnd := drawRenderer(ren, bounds, svgx.Matrix{}, oEnd)
 	if !bytes.Equal(imgEnd.Pix, renEnd.Pix) {
-		t.Error("t=1s: Renderer.Draw differs from DrawWith")
+		t.Error("t=1s: Renderer.Draw differs from Draw")
 	}
 	if px := imgEnd.RGBAAt(75, 50); px.A < 120 || px.A > 136 || px.B < 120 || px.R != 0 {
 		t.Errorf("t=1s at (75,50) = %v, want ~50%% alpha blue", px)
@@ -767,7 +767,7 @@ func TestSMILAnimationsEndToEndPixels(t *testing.T) {
 	xf1 := drawOpts(dXform, xfBounds, svgx.Matrix{}, xf1Opts)
 	xf1Ren := drawRenderer(xfRen, xfBounds, svgx.Matrix{}, xf1Opts)
 	if !bytes.Equal(xf1.Pix, xf1Ren.Pix) {
-		t.Error("animateTransform t=1s: Renderer.Draw differs from DrawWith")
+		t.Error("animateTransform t=1s: Renderer.Draw differs from Draw")
 	}
 	if px := xf1.RGBAAt(60, 17); px.G != 255 {
 		t.Errorf("animateTransform t=1s rotated top (60,17) = %v, want green", px)
@@ -824,7 +824,7 @@ func TestCSSKeyframesTransformOriginAlternateStepsBezier(t *testing.T) {
 	img250 := drawOpts(dSpin, b100, svgx.Matrix{}, &svgx.DrawOptions{Time: 250 * time.Millisecond})
 	ren250 := drawRenderer(ren, b100, svgx.Matrix{}, &svgx.DrawOptions{Time: 250 * time.Millisecond})
 	if !bytes.Equal(img250.Pix, ren250.Pix) {
-		t.Error("spin t=250ms: Renderer.Draw differs from DrawWith")
+		t.Error("spin t=250ms: Renderer.Draw differs from Draw")
 	}
 	if img250.RGBAAt(50, 35).R != 255 || img250.RGBAAt(65, 50).A != 0 {
 		t.Errorf("spin t=250ms (90deg): (50,35)=%v (65,50)=%v", img250.RGBAAt(50, 35), img250.RGBAAt(65, 50))
@@ -1028,7 +1028,7 @@ func TestStaticCSSColor4PercentOpacityTransformsAndStyleOrder(t *testing.T) {
 		t.Errorf("multi-class Draw = %v, want red (.a defined after .b)", stDraw.RGBAAt(10, 10))
 	}
 	if !bytes.Equal(stDraw.Pix, stWith.Pix) {
-		t.Error("multi-class Draw differs from DrawWith")
+		t.Error("multi-class Draw differs from Draw")
 	}
 
 	// 4. Strict parse rejection on invalid color / opacity / transform.

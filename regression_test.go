@@ -29,10 +29,10 @@ func fillRGBA(img *image.RGBA, c color.RGBA) {
 	}
 }
 
-// Item 1: nested clipPath/mask combinations under DrawWith and Renderer.Draw
+// Item 1: nested clipPath/mask combinations under Draw and Renderer.Draw
 // must never panic and must resolve nested scopes independently of the outer
 // mask's own shapes.
-func TestNestedClipMaskMatrixDrawWith(t *testing.T) {
+func TestNestedClipMaskMatrixDraw(t *testing.T) {
 	cases := []struct {
 		name         string
 		src          string
@@ -133,67 +133,42 @@ func TestNestedClipMaskMatrixDrawWith(t *testing.T) {
 			}
 
 			// Test every public entry point with no dummy override.
-			dstDraw := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			d.Draw(dstDraw, svgx.Matrix{})
-			checkImg("Draw", dstDraw)
-
-			dstDrawErr := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			if err := d.DrawErr(dstDrawErr, svgx.Matrix{}); err != nil {
-				t.Fatalf("DrawErr: %v", err)
-			}
-			checkImg("DrawErr", dstDrawErr)
-
-			dstWithNil := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			d.DrawWith(dstWithNil, svgx.Matrix{}, nil)
-			checkImg("DrawWith(nil)", dstWithNil)
-
-			dstWithErrNil := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			if err := d.DrawWithErr(dstWithErrNil, svgx.Matrix{}, nil); err != nil {
-				t.Fatalf("DrawWithErr(nil): %v", err)
-			}
-			checkImg("DrawWithErr(nil)", dstWithErrNil)
-
-			dstWith := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			d.DrawWith(dstWith, svgx.Matrix{}, nonNilOpts)
-			checkImg("DrawWith(non-nil)", dstWith)
-
-			dstWithErr := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			if err := d.DrawWithErr(dstWithErr, svgx.Matrix{}, nonNilOpts); err != nil {
-				t.Fatalf("DrawWithErr(non-nil): %v", err)
-			}
-			checkImg("DrawWithErr(non-nil)", dstWithErr)
-
 			r := d.NewRenderer()
 			defer r.Release()
-			dstRNil := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			r.Draw(dstRNil, svgx.Matrix{}, nil)
-			checkImg("Renderer.Draw(nil)", dstRNil)
+			var first *image.RGBA
+			for _, oc := range []struct {
+				name string
+				opts *svgx.DrawOptions
+			}{
+				{"static", staticOpts},
+				{"nil", nil},
+				{"non-nil", nonNilOpts},
+			} {
+				dstDoc := image.NewRGBA(image.Rect(0, 0, 40, 40))
+				if err := d.Draw(dstDoc, svgx.Matrix{}, oc.opts); err != nil {
+					t.Fatalf("Draw(%s): %v", oc.name, err)
+				}
+				checkImg("Draw("+oc.name+")", dstDoc)
 
-			dstRErrNil := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			if err := r.DrawErr(dstRErrNil, svgx.Matrix{}, nil); err != nil {
-				t.Fatalf("Renderer.DrawErr(nil): %v", err)
-			}
-			checkImg("Renderer.DrawErr(nil)", dstRErrNil)
+				dstRend := image.NewRGBA(image.Rect(0, 0, 40, 40))
+				if err := r.Draw(dstRend, svgx.Matrix{}, oc.opts); err != nil {
+					t.Fatalf("Renderer.Draw(%s): %v", oc.name, err)
+				}
+				checkImg("Renderer.Draw("+oc.name+")", dstRend)
 
-			dstR := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			r.Draw(dstR, svgx.Matrix{}, nonNilOpts)
-			checkImg("Renderer.Draw(non-nil)", dstR)
-
-			dstRErr := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			if err := r.DrawErr(dstRErr, svgx.Matrix{}, nonNilOpts); err != nil {
-				t.Fatalf("Renderer.DrawErr(non-nil): %v", err)
-			}
-			checkImg("Renderer.DrawErr(non-nil)", dstRErr)
-
-			if !bytes.Equal(dstDraw.Pix, dstWithErr.Pix) || !bytes.Equal(dstDraw.Pix, dstRErr.Pix) {
-				t.Errorf("pixels differ across public entry points")
+				if first == nil {
+					first = dstDoc
+				}
+				if !bytes.Equal(first.Pix, dstDoc.Pix) || !bytes.Equal(first.Pix, dstRend.Pix) {
+					t.Errorf("pixels differ across public entry points (%s)", oc.name)
+				}
 			}
 		})
 	}
 }
 
 // Item 2: axisAlignedIntRect must reject backtracking polygons and sub-pixel
-// translated rectangles, matching HEAD bit-for-bit on both Draw and DrawWith.
+// translated rectangles, matching HEAD bit-for-bit on static and overridden draws.
 func TestClipRectClassificationExact(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -221,9 +196,9 @@ func TestClipRectClassificationExact(t *testing.T) {
 				t.Errorf("Draw hash = %s, want HEAD %s", got, tc.wantHash)
 			}
 			dstW := image.NewRGBA(image.Rect(0, 0, 40, 40))
-			d.DrawWith(dstW, svgx.Matrix{}, opts)
+			d.Draw(dstW, svgx.Matrix{}, opts)
 			if got := pixHash16(dstW.Pix); got != tc.wantHash {
-				t.Errorf("DrawWith hash = %s, want HEAD %s", got, tc.wantHash)
+				t.Errorf("Draw hash = %s, want HEAD %s", got, tc.wantHash)
 			}
 		})
 	}
@@ -316,8 +291,8 @@ func TestDrawTimeLimitErrorGuarantees(t *testing.T) {
 
 	// Under-budget frame at t=0 succeeds and paints green base rect.
 	dst0 := image.NewRGBA(image.Rect(0, 0, 20, 20))
-	if err := d.DrawWithErr(dst0, svgx.Matrix{}, &svgx.DrawOptions{Time: 0}); err != nil {
-		t.Fatalf("t=0 DrawWithErr: %v", err)
+	if err := d.Draw(dst0, svgx.Matrix{}, &svgx.DrawOptions{Time: 0}); err != nil {
+		t.Fatalf("t=0 Draw: %v", err)
 	}
 	if got := dst0.RGBAAt(5, 5); got != (color.RGBA{0, 255, 0, 255}) {
 		t.Fatalf("t=0 base pixel = %v, want green", got)
@@ -332,29 +307,29 @@ func TestDrawTimeLimitErrorGuarantees(t *testing.T) {
 	fillRGBA(dstOver, sentinel)
 	origPix := append([]byte(nil), dstOver.Pix...)
 
-	err := d.DrawWithErr(dstOver, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond})
+	err := d.Draw(dstOver, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond})
 	if !errors.Is(err, svgx.ErrExpansionLimit) {
-		t.Fatalf("t=1.5s DrawWithErr = %v, want ErrExpansionLimit", err)
+		t.Fatalf("t=1.5s Draw = %v, want ErrExpansionLimit", err)
 	}
 	if !bytes.Equal(dstOver.Pix, origPix) {
-		t.Errorf("DrawWithErr modified dst on ErrExpansionLimit")
+		t.Errorf("Draw modified dst on ErrExpansionLimit")
 	}
 	if _, ok := d.Bounds("base", &svgx.DrawOptions{Time: 1500 * time.Millisecond}); ok {
 		t.Errorf("t=1.5s Bounds(base) = true, want false on over-budget frame")
 	}
 
-	// Renderer.DrawErr obeys the same contract and recovers on the next under-budget frame (t=2.5s).
+	// Renderer.Draw obeys the same contract and recovers on the next under-budget frame (t=2.5s).
 	rend := d.NewRenderer()
 	defer rend.Release()
-	if err := rend.DrawErr(dstOver, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond}); !errors.Is(err, svgx.ErrExpansionLimit) {
-		t.Fatalf("Renderer.DrawErr t=1.5s = %v, want ErrExpansionLimit", err)
+	if err := rend.Draw(dstOver, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond}); !errors.Is(err, svgx.ErrExpansionLimit) {
+		t.Fatalf("Renderer.Draw t=1.5s = %v, want ErrExpansionLimit", err)
 	}
 	if !bytes.Equal(dstOver.Pix, origPix) {
-		t.Errorf("Renderer.DrawErr modified dst on ErrExpansionLimit")
+		t.Errorf("Renderer.Draw modified dst on ErrExpansionLimit")
 	}
 	dstRecover := image.NewRGBA(image.Rect(0, 0, 20, 20))
-	if err := rend.DrawErr(dstRecover, svgx.Matrix{}, &svgx.DrawOptions{Time: 2500 * time.Millisecond}); err != nil {
-		t.Fatalf("Renderer.DrawErr t=2.5s = %v, want nil", err)
+	if err := rend.Draw(dstRecover, svgx.Matrix{}, &svgx.DrawOptions{Time: 2500 * time.Millisecond}); err != nil {
+		t.Fatalf("Renderer.Draw t=2.5s = %v, want nil", err)
 	}
 	if got := dstRecover.RGBAAt(5, 5); got != (color.RGBA{0, 255, 0, 255}) {
 		t.Errorf("t=2.5s recovered base pixel = %v, want green", got)
@@ -390,11 +365,11 @@ func TestNestingDepthUnified(t *testing.T) {
 		t.Errorf("90-chain Draw hash = %s, want HEAD %s", got, wantHash)
 	}
 	dstWith := image.NewRGBA(image.Rect(0, 0, 20, 20))
-	if err := d.DrawWithErr(dstWith, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"none": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
-		t.Fatalf("90-chain DrawWithErr: %v", err)
+	if err := d.Draw(dstWith, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"none": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
+		t.Fatalf("90-chain Draw: %v", err)
 	}
 	if got := pixHash16(dstWith.Pix); got != wantHash {
-		t.Errorf("90-chain DrawWith hash = %s, want HEAD %s", got, wantHash)
+		t.Errorf("90-chain Draw hash = %s, want HEAD %s", got, wantHash)
 	}
 
 	for _, forward := range []bool{false, true} {
@@ -417,7 +392,7 @@ func TestKeyframesNearEqualOffsetsExact(t *testing.T) {
 	const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><style>@keyframes k{0%{opacity:0}50.00000004%{opacity:.1}50.00000006%{opacity:.9}100%{opacity:1}}rect{animation:k 2s linear forwards}</style><rect width="16" height="16" fill="#f00"/></svg>`
 	d := parse(t, src)
 	dst := image.NewRGBA(image.Rect(0, 0, 16, 16))
-	d.DrawWith(dst, svgx.Matrix{}, &svgx.DrawOptions{Time: 500 * time.Millisecond})
+	d.Draw(dst, svgx.Matrix{}, &svgx.DrawOptions{Time: 500 * time.Millisecond})
 	if got := dst.RGBAAt(8, 8); got != (color.RGBA{114, 0, 0, 114}) {
 		t.Errorf("pixel (8,8) = %v, want {114 0 0 114}", got)
 	}
@@ -450,7 +425,7 @@ func TestDashExactAndDutyCycle(t *testing.T) {
 		d := parse(t, src)
 		dst := image.NewRGBA(image.Rect(0, 0, 64, 40))
 		fillRGBA(dst, color.RGBA{15, 30, 11, 60})
-		d.Draw(dst, svgx.Matrix{})
+		d.Draw(dst, svgx.Matrix{}, staticOpts)
 		if got := dst.RGBAAt(48, 15); got != (color.RGBA{103, 19, 6, 132}) {
 			t.Errorf("pixel (48,15) = %v, want {103 19 6 132}", got)
 		}
@@ -505,7 +480,7 @@ func TestDashExactAndDutyCycle(t *testing.T) {
 		d := parse(t, src)
 		dst := image.NewRGBA(image.Rect(0, 0, 64, 40))
 		fillRGBA(dst, color.RGBA{15, 30, 11, 60})
-		d.Draw(dst, svgx.Matrix{})
+		d.Draw(dst, svgx.Matrix{}, staticOpts)
 		if got := dst.RGBAAt(1, 11); got != (color.RGBA{191, 7, 2, 203}) {
 			t.Errorf("pixel (1,11) = %v, want HEAD {191 7 2 203}", got)
 		}
@@ -556,7 +531,7 @@ func TestDashExactAndDutyCycle(t *testing.T) {
 }
 
 // Item 4a: display cascade resolves winning local display declaration before
-// combining with inherited hidden state on both Draw and DrawWith.
+// combining with inherited hidden state on static and overridden draws.
 func TestDisplayCascadeLegacyAndScene(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -604,9 +579,9 @@ func TestDisplayCascadeLegacyAndScene(t *testing.T) {
 				t.Errorf("Draw (10,10) = %v, want %v", got, tc.wantColor)
 			}
 			dstWith := image.NewRGBA(image.Rect(0, 0, 20, 20))
-			d.DrawWith(dstWith, svgx.Matrix{}, opts)
+			d.Draw(dstWith, svgx.Matrix{}, opts)
 			if got := dstWith.RGBAAt(10, 10); got != tc.wantColor {
-				t.Errorf("DrawWith (10,10) = %v, want %v", got, tc.wantColor)
+				t.Errorf("Draw (10,10) = %v, want %v", got, tc.wantColor)
 			}
 		})
 	}
@@ -662,11 +637,11 @@ func TestHiddenDefinitionNotCharged(t *testing.T) {
 				t.Errorf("Draw (10,10) = %v, want opaque red", got)
 			}
 			dstWith := image.NewRGBA(image.Rect(0, 0, 20, 20))
-			if err := d.DrawWithErr(dstWith, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"unused": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
-				t.Fatalf("DrawWithErr: %v", err)
+			if err := d.Draw(dstWith, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"unused": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
+				t.Fatalf("Draw: %v", err)
 			}
 			if got := dstWith.RGBAAt(10, 10); got != (color.RGBA{255, 0, 0, 255}) {
-				t.Errorf("DrawWithErr (10,10) = %v, want opaque red", got)
+				t.Errorf("Draw (10,10) = %v, want opaque red", got)
 			}
 		})
 	}
@@ -701,12 +676,12 @@ func TestDashMaskSingleCharge(t *testing.T) {
 	check("static Draw", dstStatic)
 
 	dstScene := image.NewRGBA(image.Rect(0, 0, 64, 40))
-	if err := d.DrawWithErr(dstScene, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"unused": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
-		t.Fatalf("forced-scene DrawWithErr: %v", err)
+	if err := d.Draw(dstScene, svgx.Matrix{}, &svgx.DrawOptions{Overrides: svgx.Overrides{"unused": svgx.NodeOverride{}.Opacity(1)}}); err != nil {
+		t.Fatalf("forced-scene Draw: %v", err)
 	}
-	check("forced-scene DrawWithErr", dstScene)
+	check("forced-scene Draw", dstScene)
 	if !bytes.Equal(dstStatic.Pix, dstScene.Pix) {
-		t.Errorf("static Draw and forced-scene DrawWithErr differ")
+		t.Errorf("static Draw and forced-scene Draw differ")
 	}
 }
 

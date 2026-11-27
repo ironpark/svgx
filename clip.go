@@ -59,7 +59,7 @@ type compiledClipUseKey struct {
 // compileClipChain compiles each newly added clipUse from u up to stop under
 // transform m, reusing previously compiled (def, m) paths and (def, m, parent)
 // clipUse nodes so repeated references to the same clipPath are compiled once.
-func (c *iconCursor) compileClipChain(u, stop *clipUse, m rasterx.Matrix2D) (*clipUse, error) {
+func (c *parser) compileClipChain(u, stop *clipUse, m rasterx.Matrix2D) (*clipUse, error) {
 	if u == nil || u == stop {
 		return u, nil
 	}
@@ -84,7 +84,7 @@ func (c *iconCursor) compileClipChain(u, stop *clipUse, m rasterx.Matrix2D) (*cl
 
 // compileClip places u's shapes in the user space m of the element naming
 // it.
-func (c *iconCursor) compileClip(u *clipUse, m rasterx.Matrix2D) error {
+func (c *parser) compileClip(u *clipUse, m rasterx.Matrix2D) error {
 	if slices.Contains(c.clipStack, u.def) {
 		u.paths = nil
 		return nil // cyclic clip/mask reference
@@ -110,10 +110,10 @@ func (c *iconCursor) compileClip(u *clipUse, m rasterx.Matrix2D) error {
 		for i := range paths {
 			paths[i].fillerColor = paint{color: color.NRGBA{0xff, 0xff, 0xff, 0xff}}
 			paths[i].linerColor = paint{}
-			paths[i].FillOpacity = 1
+			paths[i].fillOpacity = 1
 			paths[i].clip = nil
 			// A clip's shapes are filled by its rule, not their fill's.
-			paths[i].UseNonZeroWinding = paths[i].nonZeroClip
+			paths[i].useNonZeroWinding = paths[i].nonZeroClip
 		}
 	}
 	if c.compiledClips == nil {
@@ -241,12 +241,12 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 			return parent
 		}
 	}
-	b := p.Scanner.Dest.Bounds()
+	b := p.scanner.Dest.Bounds()
 	targetRect := image.Rectangle{Max: b.Size()}
 
 	// Fast path: single axis-aligned integer rect clipPath needs no alpha mask.
 	if !u.def.mask && len(u.paths) == 1 {
-		if r, ok := axisAlignedIntRect(u.paths[0].Path, t.Mult(u.paths[0].m)); ok {
+		if r, ok := axisAlignedIntRect(u.paths[0].path, t.Mult(u.paths[0].m)); ok {
 			r = r.Intersect(targetRect)
 			var res clipResult
 			if !parent.set {
@@ -287,7 +287,7 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 		ur := p.union
 		for i := range u.paths {
 			sp := &u.paths[i]
-			ur.AddPath(sp.Path, t.Mult(sp.m), sp.UseNonZeroWinding)
+			ur.AddPath(sp.path, t.Mult(sp.m), sp.useNonZeroWinding)
 		}
 		areaLocal := ur.Bounds()
 		if parent.set {
@@ -323,19 +323,19 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 		p.clips = newPainter(0, 0, nil, image.Rectangle{})
 	}
 	c := p.clips
-	c.Dasher.SetBounds(b.Dx(), b.Dy())
-	c.Dasher.ShareDrawBudget(p.Dasher)
-	c.Scanner.Targ = b
+	c.dasher.SetBounds(b.Dx(), b.Dy())
+	c.dasher.ShareDrawBudget(p.dasher)
+	c.scanner.Targ = b
 	drawRGBA := func(dst *image.RGBA) {
-		c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = dst, nil, image.Rectangle{}
+		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = dst, nil, image.Rectangle{}
 		for i := range u.paths {
-			u.paths[i].DrawTransformed(c, 1, t)
+			u.paths[i].draw(c, 1, t)
 		}
 	}
 	// Find the shapes' windows, without rasterizing them, then draw them
 	// over just those.
 	drawRGBA(nil)
-	area := c.Scanner.Touched
+	area := c.scanner.Touched
 	if parent.set {
 		area = area.Intersect(parent.rect.Add(b.Min))
 	}
@@ -350,8 +350,8 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 	var mask *image.Alpha
 	if u.def.mask {
 		drawRGBA(c.scratch(area))
-		drawn := c.Scanner.Dest
-		c.Scanner.Dest = nil
+		drawn := c.scanner.Dest
+		c.scanner.Dest = nil
 		mask = p.allocAlpha(area, false)
 		for i := range mask.Pix {
 			px := drawn.Pix[4*i : 4*i+4 : 4*i+4]
@@ -361,11 +361,11 @@ func (u *clipUse) maskImage(p *painter, t rasterx.Matrix2D, cache map[*clipUse]c
 	} else {
 		// clipPath: rasterize coverage directly into single-channel alpha.
 		mask = p.allocAlpha(area, true)
-		c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = nil, mask, image.Rectangle{}
+		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, mask, image.Rectangle{}
 		for i := range u.paths {
-			u.paths[i].DrawTransformed(c, 1, t)
+			u.paths[i].draw(c, 1, t)
 		}
-		c.Scanner.DestAlpha = nil
+		c.scanner.DestAlpha = nil
 	}
 	// The paint is asked its color in the target's own coordinates, from
 	// 0 at its corner, not in the image's.

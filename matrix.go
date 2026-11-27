@@ -7,6 +7,8 @@ package svgx
 import (
 	"fmt"
 
+	"golang.org/x/image/math/f64"
+
 	"github.com/ironpark/svgx/internal/rasterx"
 	"github.com/ironpark/svgx/internal/trig"
 )
@@ -42,6 +44,18 @@ func NewMatrix(a, b, c, d, tx, ty float64) Matrix {
 		tx:  tx,
 		ty:  ty,
 	}
+}
+
+// MatrixFromAff3 returns the Matrix holding the same transform as a, whose
+// elements are in row-major order as golang.org/x/image/math/f64 defines.
+func MatrixFromAff3(a f64.Aff3) Matrix {
+	return NewMatrix(a[0], a[1], a[3], a[4], a[2], a[5])
+}
+
+// Aff3 returns m as an f64.Aff3, for use with golang.org/x/image/draw and
+// other packages that take affine transforms in that form.
+func (m Matrix) Aff3() f64.Aff3 {
+	return f64.Aff3{m.a_1 + 1, m.b, m.tx, m.c, m.d_1 + 1, m.ty}
 }
 
 // String returns a string representation of m.

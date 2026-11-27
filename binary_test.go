@@ -45,8 +45,8 @@ func TestABinaryFormDrawsAsTheDocumentItWasWrittenFrom(t *testing.T) {
 		if err := back.UnmarshalBinary(data); err != nil {
 			t.Fatalf("document %d: %v", i, err)
 		}
-		x, y, w, h := d.ViewBox()
-		if bx, by, bw, bh := back.ViewBox(); bx != x || by != y || bw != w || bh != h {
+		x, y, w, h := viewBox(d)
+		if bx, by, bw, bh := viewBox(&back); bx != x || by != y || bw != w || bh != h {
 			t.Fatalf("document %d: view box %v %v %v %v read back as %v %v %v %v", i, x, y, w, h, bx, by, bw, bh)
 		}
 		var g svgx.Matrix
@@ -310,8 +310,8 @@ func TestBinaryV3FullFeaturesRoundTrip(t *testing.T) {
 			}
 
 			// ViewBox & metadata checks.
-			x, y, w, h := d.ViewBox()
-			bx, by, bw, bh := back.ViewBox()
+			x, y, w, h := viewBox(d)
+			bx, by, bw, bh := viewBox(&back)
 			if bx != x || by != y || bw != w || bh != h {
 				t.Errorf("ViewBox = (%v,%v,%v,%v), want (%v,%v,%v,%v)", bx, by, bw, bh, x, y, w, h)
 			}
@@ -342,31 +342,31 @@ func TestBinaryV3FullFeaturesRoundTrip(t *testing.T) {
 				}
 			}
 
-			// Static DrawErr pixel match.
+			// Static Draw pixel match.
 			wantImg := image.NewRGBA(bounds)
 			gotImg := image.NewRGBA(bounds)
-			if err := d.DrawErr(wantImg, m); err != nil {
-				t.Fatalf("orig DrawErr: %v", err)
+			if err := d.Draw(wantImg, m, staticOpts); err != nil {
+				t.Fatalf("orig Draw: %v", err)
 			}
-			if err := back.DrawErr(gotImg, m); err != nil {
-				t.Fatalf("back DrawErr: %v", err)
+			if err := back.Draw(gotImg, m, staticOpts); err != nil {
+				t.Fatalf("back Draw: %v", err)
 			}
 			if !bytes.Equal(wantImg.Pix, gotImg.Pix) {
-				t.Errorf("static DrawErr pixels differ after v3 round-trip")
+				t.Errorf("static Draw pixels differ after v3 round-trip")
 			}
 
-			// Renderer.DrawErr pixel match.
+			// Renderer.Draw pixel match.
 			rend := back.NewRenderer()
 			defer rend.Release()
 			rendImg := image.NewRGBA(bounds)
-			if err := rend.DrawErr(rendImg, m, nil); err != nil {
-				t.Fatalf("Renderer.DrawErr: %v", err)
+			if err := rend.Draw(rendImg, m, staticOpts); err != nil {
+				t.Fatalf("Renderer.Draw: %v", err)
 			}
 			if !bytes.Equal(wantImg.Pix, rendImg.Pix) {
-				t.Errorf("Renderer.DrawErr pixels differ after v3 round-trip")
+				t.Errorf("Renderer.Draw pixels differ after v3 round-trip")
 			}
 
-			// DrawWithErr + Bounds + NextChange checks across times, CurrentColors, and Overrides.
+			// Draw + Bounds + NextChange checks across times, CurrentColors, and Overrides.
 			times := tc.times
 			if len(times) == 0 {
 				times = []time.Duration{0}
@@ -391,21 +391,21 @@ func TestBinaryV3FullFeaturesRoundTrip(t *testing.T) {
 						opts := &svgx.DrawOptions{Time: tm, CurrentColor: cc, Overrides: ov}
 						wDst := image.NewRGBA(bounds)
 						gDst := image.NewRGBA(bounds)
-						if err := d.DrawWithErr(wDst, m, opts); err != nil {
-							t.Fatalf("orig DrawWithErr: %v", err)
+						if err := d.Draw(wDst, m, opts); err != nil {
+							t.Fatalf("orig Draw: %v", err)
 						}
-						if err := back.DrawWithErr(gDst, m, opts); err != nil {
-							t.Fatalf("back DrawWithErr: %v", err)
+						if err := back.Draw(gDst, m, opts); err != nil {
+							t.Fatalf("back Draw: %v", err)
 						}
 						if !bytes.Equal(wDst.Pix, gDst.Pix) {
-							t.Errorf("DrawWithErr(t=%v, cc=%v) pixels differ", tm, cc)
+							t.Errorf("Draw(t=%v, cc=%v) pixels differ", tm, cc)
 						}
 						rDst := image.NewRGBA(bounds)
-						if err := rend.DrawErr(rDst, m, opts); err != nil {
-							t.Fatalf("Renderer.DrawErr(opts): %v", err)
+						if err := rend.Draw(rDst, m, opts); err != nil {
+							t.Fatalf("Renderer.Draw(opts): %v", err)
 						}
 						if !bytes.Equal(wDst.Pix, rDst.Pix) {
-							t.Errorf("Renderer.DrawErr(t=%v, cc=%v) pixels differ", tm, cc)
+							t.Errorf("Renderer.Draw(t=%v, cc=%v) pixels differ", tm, cc)
 						}
 						for _, bid := range tc.boundsIDs {
 							rbWant, okWant := d.Bounds(bid, opts)
@@ -464,7 +464,7 @@ func TestBinaryV3ConcurrentDrawSafe(t *testing.T) {
 					CurrentColor: color.NRGBA{255, 0, 0, 255},
 				})
 				if !bytes.Equal(ref.Pix, got.Pix) {
-					t.Errorf("concurrent DrawWith on v3 doc produced mismatched pixels")
+					t.Errorf("concurrent Draw on v3 doc produced mismatched pixels")
 				}
 				_, _ = back.Bounds("r", nil)
 				if n, ok := back.Node("grp"); ok {
@@ -557,7 +557,7 @@ func TestUnmarshalBinaryV3MalformedAndHardened(t *testing.T) {
 	if err := existing.UnmarshalBinary([]byte{3, 0xff}); err == nil {
 		t.Fatal("expected error for unknown v3 header flags")
 	}
-	if _, _, w, h := existing.ViewBox(); w != 24 || h != 24 {
+	if _, _, w, h := viewBox(&existing); w != 24 || h != 24 {
 		t.Errorf("failed UnmarshalBinary clobbered existing Document ViewBox to %v×%v", w, h)
 	}
 
@@ -1236,11 +1236,11 @@ func TestBinaryV3GoldenCorpusRoundTrip(t *testing.T) {
 				m := v.transform()
 				want := image.NewRGBA(v.bounds)
 				got := image.NewRGBA(v.bounds)
-				if err := orig.DrawErr(want, m); err != nil {
-					t.Fatalf("%s/%s orig DrawErr: %v", gd.name, v.name, err)
+				if err := orig.Draw(want, m, staticOpts); err != nil {
+					t.Fatalf("%s/%s orig Draw: %v", gd.name, v.name, err)
 				}
-				if err := back.DrawErr(got, m); err != nil {
-					t.Fatalf("%s/%s back DrawErr: %v", gd.name, v.name, err)
+				if err := back.Draw(got, m, staticOpts); err != nil {
+					t.Fatalf("%s/%s back Draw: %v", gd.name, v.name, err)
 				}
 				if !bytes.Equal(want.Pix, got.Pix) {
 					t.Errorf("%s/%s pixels differ after binary round-trip (v%d)", gd.name, v.name, data[0])
@@ -1290,8 +1290,8 @@ func FuzzUnmarshalBinary(f *testing.F) {
 		g.Scale(2, 2)
 		bounds := image.Rect(0, 0, 32, 32)
 		dst := image.NewRGBA(bounds)
-		_ = d.DrawErr(dst, g)
-		_ = d.DrawWithErr(dst, g, &svgx.DrawOptions{
+		_ = d.Draw(dst, g, staticOpts)
+		_ = d.Draw(dst, g, &svgx.DrawOptions{
 			Time:         500 * time.Millisecond,
 			CurrentColor: color.NRGBA{255, 128, 0, 255},
 		})

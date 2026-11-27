@@ -20,11 +20,11 @@ type defFrame struct {
 	defs  []definition
 }
 
-// iconCursor is used while parsing SVG files.
-type iconCursor struct {
-	pathCursor
-	icon                        *svgIcon
-	StyleStack                  []pathStyle
+// parser is used while parsing SVG files.
+type parser struct {
+	pathParser
+	doc                         *Document
+	styleStack                  []pathStyle
 	grad                        *rasterx.Gradient
 	inGrad, inDefs, inDefsStyle bool
 	defStack                    []defFrame
@@ -41,14 +41,14 @@ type iconCursor struct {
 	captureDepth                int
 }
 
-// ReadGradURL reads an SVG format gradient url
+// readGradURL reads an SVG format gradient url
 // Since the context of the gradient can affect the colors
 // the current fill or line color is passed in and used in
 // the case of a nil stopClor value
-func (c *iconCursor) ReadGradURL(v string, defaultColor paint) (grad *rasterx.Gradient, ok bool) {
+func (c *parser) readGradURL(v string, defaultColor paint) (grad *rasterx.Gradient, ok bool) {
 	if id := urlID(v); id != "" {
 		var g *rasterx.Gradient
-		g, ok = c.icon.Grads[id]
+		g, ok = c.doc.grads[id]
 		if ok {
 			grad = localizeGradIfStopClrNil(g, defaultColor)
 		}
@@ -56,8 +56,8 @@ func (c *iconCursor) ReadGradURL(v string, defaultColor paint) (grad *rasterx.Gr
 	return
 }
 
-// ReadGradAttr reads an SVG gradient attribute
-func (c *iconCursor) ReadGradAttr(attr xml.Attr) (err error) {
+// readGradAttr reads an SVG gradient attribute
+func (c *parser) readGradAttr(attr xml.Attr) (err error) {
 	switch attr.Name.Local {
 	case "gradientTransform":
 		c.grad.Matrix, err = c.parseTransformFrom(rasterx.Identity, attr.Value)
@@ -81,12 +81,12 @@ func (c *iconCursor) ReadGradAttr(attr xml.Attr) (err error) {
 	return
 }
 
-// PushStyle parses the style element, and push it on the style stack. Only color and opacity are supported
+// pushStyle parses the style element, and push it on the style stack. Only color and opacity are supported
 // for fill. Note that this parses both the contents of a style attribute plus
 // direct fill and opacity attributes.
-func (c *iconCursor) PushStyle(attrs []xml.Attr) error {
+func (c *parser) pushStyle(attrs []xml.Attr) error {
 	// Make a copy of the top style
-	parentStyle := c.StyleStack[len(c.StyleStack)-1]
+	parentStyle := c.styleStack[len(c.styleStack)-1]
 	prevClip := parentStyle.clip
 	parentHidden := parentStyle.displayNone
 	curStyle := parentStyle
@@ -145,11 +145,11 @@ func (c *iconCursor) PushStyle(attrs []xml.Attr) error {
 		}
 		curStyle.clip = compiled
 	}
-	c.StyleStack = append(c.StyleStack, curStyle) // Push style onto stack
+	c.styleStack = append(c.styleStack, curStyle) // Push style onto stack
 	return nil
 }
 
-func (c *iconCursor) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.Matrix2D, error) {
+func (c *parser) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.Matrix2D, error) {
 	ln := len(c.points)
 	switch k {
 	case "rotate":
@@ -208,7 +208,7 @@ func (c *iconCursor) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.M
 	return m1, nil
 }
 
-func (c *iconCursor) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.Matrix2D, error) {
+func (c *parser) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.Matrix2D, error) {
 	ts := strings.SplitSeq(v, ")")
 	for t := range ts {
 		t = strings.TrimSpace(t)
@@ -219,7 +219,7 @@ func (c *iconCursor) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.
 		if len(d) != 2 || len(d[1]) < 1 {
 			return m1, errParamMismatch // badly formed transformation
 		}
-		err := c.GetPoints(d[1])
+		err := c.readPoints(d[1])
 		if err != nil {
 			return m1, err
 		}
@@ -231,18 +231,18 @@ func (c *iconCursor) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.
 	return m1, nil
 }
 
-func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
+func (c *parser) readStyleAttr(curStyle *pathStyle, k, v string) error {
 	switch k {
 	case "fill":
 		if strings.EqualFold(v, "currentcolor") {
 			curStyle.fillerColor = paint{current: true}
-			c.icon.usesCurrentColor = true
+			c.doc.usesCurrentColor = true
 			return nil
 		}
 		if strings.EqualFold(v, "inherit") {
 			return nil
 		}
-		gradient, ok := c.ReadGradURL(v, curStyle.fillerColor)
+		gradient, ok := c.readGradURL(v, curStyle.fillerColor)
 		if ok {
 			curStyle.fillerColor = paint{grad: gradient, gradID: urlID(v)}
 			break
@@ -260,13 +260,13 @@ func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
 	case "stroke":
 		if strings.EqualFold(v, "currentcolor") {
 			curStyle.linerColor = paint{current: true}
-			c.icon.usesCurrentColor = true
+			c.doc.usesCurrentColor = true
 			return nil
 		}
 		if strings.EqualFold(v, "inherit") {
 			return nil
 		}
-		gradient, ok := c.ReadGradURL(v, curStyle.linerColor)
+		gradient, ok := c.readGradURL(v, curStyle.linerColor)
 		if ok {
 			curStyle.linerColor = paint{grad: gradient, gradID: urlID(v)}
 			break
@@ -297,83 +297,83 @@ func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
 			return nil
 		}
 		if k == "fill-rule" {
-			curStyle.UseNonZeroWinding = nonZero
+			curStyle.useNonZeroWinding = nonZero
 		} else {
 			curStyle.nonZeroClip = nonZero
 		}
 	case "stroke-linegap":
 		switch v {
 		case "flat":
-			curStyle.LineGap = rasterx.FlatGap
+			curStyle.lineGap = rasterx.FlatGap
 		case "round":
-			curStyle.LineGap = rasterx.RoundGap
+			curStyle.lineGap = rasterx.RoundGap
 		case "cubic":
-			curStyle.LineGap = rasterx.CubicGap
+			curStyle.lineGap = rasterx.CubicGap
 		case "quadratic":
-			curStyle.LineGap = rasterx.QuadraticGap
+			curStyle.lineGap = rasterx.QuadraticGap
 		}
 	case "stroke-leadlinecap":
 		switch v {
 		case "butt":
-			curStyle.LeadLineCap = rasterx.ButtCap
+			curStyle.leadLineCap = rasterx.ButtCap
 		case "round":
-			curStyle.LeadLineCap = rasterx.RoundCap
+			curStyle.leadLineCap = rasterx.RoundCap
 		case "square":
-			curStyle.LeadLineCap = rasterx.SquareCap
+			curStyle.leadLineCap = rasterx.SquareCap
 		case "cubic":
-			curStyle.LeadLineCap = rasterx.CubicCap
+			curStyle.leadLineCap = rasterx.CubicCap
 		case "quadratic":
-			curStyle.LeadLineCap = rasterx.QuadraticCap
+			curStyle.leadLineCap = rasterx.QuadraticCap
 		}
 	case "stroke-linecap":
 		switch v {
 		case "butt":
-			curStyle.LineCap = rasterx.ButtCap
+			curStyle.lineCap = rasterx.ButtCap
 		case "round":
-			curStyle.LineCap = rasterx.RoundCap
+			curStyle.lineCap = rasterx.RoundCap
 		case "square":
-			curStyle.LineCap = rasterx.SquareCap
+			curStyle.lineCap = rasterx.SquareCap
 		case "cubic":
-			curStyle.LineCap = rasterx.CubicCap
+			curStyle.lineCap = rasterx.CubicCap
 		case "quadratic":
-			curStyle.LineCap = rasterx.QuadraticCap
+			curStyle.lineCap = rasterx.QuadraticCap
 		}
 	case "stroke-linejoin":
 		switch v {
 		case "miter":
-			curStyle.LineJoin = rasterx.Miter
+			curStyle.lineJoin = rasterx.Miter
 		case "miter-clip":
-			curStyle.LineJoin = rasterx.MiterClip
+			curStyle.lineJoin = rasterx.MiterClip
 		case "arc-clip":
-			curStyle.LineJoin = rasterx.ArcClip
+			curStyle.lineJoin = rasterx.ArcClip
 		case "round":
-			curStyle.LineJoin = rasterx.Round
+			curStyle.lineJoin = rasterx.Round
 		case "arc":
-			curStyle.LineJoin = rasterx.Arc
+			curStyle.lineJoin = rasterx.Arc
 		case "bevel":
-			curStyle.LineJoin = rasterx.Bevel
+			curStyle.lineJoin = rasterx.Bevel
 		}
 	case "stroke-miterlimit":
 		mLimit, err := parseFloat(v, 64)
 		if err != nil {
 			return err
 		}
-		curStyle.MiterLimit = mLimit
+		curStyle.miterLimit = mLimit
 	case "stroke-width":
 		width, err := parseFloat(v, 64)
 		if err != nil {
 			return err
 		}
-		curStyle.LineWidth = width
+		curStyle.lineWidth = width
 	case "stroke-dashoffset":
 		dashOffset, err := parseFloat(v, 64)
 		if err != nil {
 			return err
 		}
-		curStyle.DashOffset = dashOffset
+		curStyle.dashOffset = dashOffset
 	case "stroke-dasharray":
 		if v == "none" {
-			curStyle.Dash = nil
+			curStyle.dash = nil
 			break
 		}
 		dashes := splitOnCommaOrSpace(v)
@@ -385,23 +385,23 @@ func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
 			}
 			dList[i] = d
 		}
-		curStyle.Dash = dList
+		curStyle.dash = dList
 	case "opacity", "stroke-opacity", "fill-opacity":
 		op, err := parseOpacityVal(v)
 		if err != nil {
 			return err
 		}
 		if k != "stroke-opacity" {
-			curStyle.FillOpacity *= op
+			curStyle.fillOpacity *= op
 		}
 		if k != "fill-opacity" {
-			curStyle.LineOpacity *= op
+			curStyle.lineOpacity *= op
 		}
 	case "transform":
 		m, err := c.parseTransformFrom(curStyle.m, v)
 		if err != nil {
 			// Fallback to CSS transform parser (supports deg/rad/grad/turn/px/%/3d/none).
-			if lm, err2 := parseTransformCSSRef(v, c.icon.ViewBox.W, c.icon.ViewBox.H); err2 == nil {
+			if lm, err2 := parseTransformCSSRef(v, c.doc.viewBox.W, c.doc.viewBox.H); err2 == nil {
 				curStyle.m = curStyle.m.Mult(lm)
 				return nil
 			}
@@ -409,7 +409,7 @@ func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
 		}
 		curStyle.m = m
 	case "clip-path", "mask":
-		if def := c.icon.clips[urlID(v)]; def != nil && def.mask == (k == "mask") {
+		if def := c.doc.clips[urlID(v)]; def != nil && def.mask == (k == "mask") {
 			curStyle.clip = &clipUse{def: def, parent: curStyle.clip}
 		}
 	case "display":
@@ -427,7 +427,7 @@ func (c *iconCursor) readStyleAttr(curStyle *pathStyle, k, v string) error {
 	return nil
 }
 
-func (c *iconCursor) readStartElement(se xml.StartElement) error {
+func (c *parser) readStartElement(se xml.StartElement) error {
 	if c.capturing(se) {
 		return nil
 	}
@@ -447,9 +447,9 @@ func (c *iconCursor) readStartElement(se xml.StartElement) error {
 			}
 		}
 		d := definition{
-			ID:    ID,
-			Tag:   se.Name.Local,
-			Attrs: se.Attr,
+			id:    ID,
+			tag:   se.Name.Local,
+			attrs: se.Attr,
 		}
 		for i := range c.defStack {
 			c.defStack[i].defs = append(c.defStack[i].defs, d)
@@ -468,7 +468,7 @@ func (c *iconCursor) readStartElement(se xml.StartElement) error {
 	if !ok {
 		return errors.New("Cannot process svg element " + se.Name.Local)
 	}
-	if c.StyleStack[len(c.StyleStack)-1].displayNone && !skipDef && se.Name.Local != "defs" {
+	if c.styleStack[len(c.styleStack)-1].displayNone && !skipDef && se.Name.Local != "defs" {
 		return nil
 	}
 	// An element that fails to draw is skipped, except resource limits
@@ -483,13 +483,13 @@ func (c *iconCursor) readStartElement(se xml.StartElement) error {
 
 // addPath keeps the path the element tag drew, if it drew one, under the
 // style on top of the stack, and the markers the style puts on it.
-func (c *iconCursor) addPath(tag string) error {
+func (c *parser) addPath(tag string) error {
 	if len(c.Path) == 0 {
 		return nil
 	}
 	pathCopy := make(rasterx.Path, len(c.Path))
 	copy(pathCopy, c.Path)
-	style := c.StyleStack[len(c.StyleStack)-1]
+	style := c.styleStack[len(c.styleStack)-1]
 	// If an explicit CSS color was set on this element or an ancestor, resolve
 	// currentColor statically for the legacy path so root CurrentColor doesn't override it.
 	if style.color != nil {
@@ -500,21 +500,27 @@ func (c *iconCursor) addPath(tag string) error {
 			style.linerColor = paint{color: toNRGBA(style.color)}
 		}
 	}
-	c.icon.SVGPaths = append(c.icon.SVGPaths, svgPath{style, pathCopy})
+	c.doc.paths = append(c.doc.paths, svgPath{style, pathCopy})
 	c.Path = c.Path[:0]
 	return c.addMarkers(tag, pathCopy, style)
 }
 
-func (c *iconCursor) adaptClasses(pathStyle *pathStyle, className string) error {
-	if className == "" || len(c.icon.classes) == 0 {
+func (c *parser) adaptClasses(pathStyle *pathStyle, className string) error {
+	if className == "" || len(c.doc.classes) == 0 {
 		return nil
 	}
 	for cls := range strings.FieldsSeq(className) {
-		for _, d := range c.icon.classes[cls] {
+		for _, d := range c.doc.classes[cls] {
 			if err := c.readStyleAttr(pathStyle, strings.ToLower(d.Name), d.Value); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// definition is used to store XML-tags of SVG source definitions data.
+type definition struct {
+	id, tag string
+	attrs   []xml.Attr
 }

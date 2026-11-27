@@ -331,7 +331,7 @@ func parse(tb testing.TB, src string) *svgx.Document {
 // drawInto draws d into a new image of bounds r through g.
 func drawInto(d *svgx.Document, r image.Rectangle, g svgx.Matrix) *image.RGBA {
 	dst := image.NewRGBA(r)
-	d.Draw(dst, g)
+	d.Draw(dst, g, staticOpts)
 	return dst
 }
 

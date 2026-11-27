@@ -90,7 +90,7 @@ func TestUntrustedDashBounded(t *testing.T) {
 			runtime.GC()
 			runtime.ReadMemStats(&m0)
 			start := time.Now()
-			d.Draw(dst, svgx.Matrix{})
+			d.Draw(dst, svgx.Matrix{}, staticOpts)
 			elapsed := time.Since(start)
 			runtime.ReadMemStats(&m1)
 
@@ -227,9 +227,9 @@ func TestUntrustedExpansionBudget(t *testing.T) {
 		if c := dst.RGBAAt(12, 12); c != (color.RGBA{0xff, 0, 0, 0xff}) {
 			t.Errorf("10,001st use pixel (12, 12) = %v; want opaque red", c)
 		}
-		// Also verify through scene path (DrawWith with override).
+		// Also verify through scene path (Draw with override).
 		dstScene := image.NewRGBA(image.Rect(0, 0, 20, 20))
-		d.DrawWith(dstScene, svgx.Matrix{}, &svgx.DrawOptions{
+		d.Draw(dstScene, svgx.Matrix{}, &svgx.DrawOptions{
 			Overrides: svgx.Overrides{"nonexistent": svgx.NodeOverride{}.Opacity(1)},
 		})
 		if c := dstScene.RGBAAt(12, 12); c != (color.RGBA{0xff, 0, 0, 0xff}) {
@@ -273,10 +273,10 @@ func TestUntrustedExpansionBudget(t *testing.T) {
 		}
 		// Also verify through scene path.
 		dstScene := image.NewRGBA(image.Rect(0, 0, 20, 20))
-		if err := d.DrawWithErr(dstScene, svgx.Matrix{}, &svgx.DrawOptions{
+		if err := d.Draw(dstScene, svgx.Matrix{}, &svgx.DrawOptions{
 			Overrides: svgx.Overrides{"unused": svgx.NodeOverride{}.Opacity(1)},
 		}); err != nil {
-			t.Fatalf("DrawWithErr 65,537 direct rects: %v", err)
+			t.Fatalf("Draw 65,537 direct rects: %v", err)
 		}
 		if c := dstScene.RGBAAt(12, 12); c != (color.RGBA{0, 0, 0xff, 0xff}) {
 			t.Errorf("scene 65,537th direct rect pixel (12, 12) = %v; want opaque blue", c)
@@ -330,7 +330,7 @@ func TestReadBinaryMemoryBounded(t *testing.T) {
 	var m0, m1 runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
-	round.Draw(dst, svgx.Matrix{})
+	round.Draw(dst, svgx.Matrix{}, staticOpts)
 	runtime.ReadMemStats(&m1)
 	if alloc := m1.TotalAlloc - m0.TotalAlloc; alloc > 4*1024*1024 {
 		t.Errorf("Draw on %d-byte binary allocated %d bytes; want < 4 MiB", len(bin), alloc)

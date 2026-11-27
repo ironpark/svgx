@@ -22,13 +22,13 @@ type sceneBuilder struct {
 	sawAdvancedCSSRules bool
 }
 
-func newSceneBuilder(icon *svgIcon) *sceneBuilder {
+func newSceneBuilder(doc *Document) *sceneBuilder {
 	sc := &scene{
-		icon:    icon,
+		doc:     doc,
 		byID:    make(map[string][]svganim.ElemID),
 		clips:   make(map[string]svganim.ElemID),
 		markers: make(map[string]svganim.ElemID),
-		grads:   icon.Grads,
+		grads:   doc.grads,
 	}
 	return &sceneBuilder{sc: sc}
 }
@@ -212,7 +212,7 @@ func (b *sceneBuilder) addStylesheet(text string) {
 
 func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool) *scene {
 	sc := b.sc
-	sc.grads = sc.icon.Grads
+	sc.grads = sc.doc.grads
 	if animBuilder != nil {
 		sc.animSet, sc.stylesheet, sc.diags = animBuilder.Compile(sc)
 	}
@@ -229,18 +229,18 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder, sawUnresolvedUse bool
 	if !sc.hasStaticSceneOnly && sc.hasReachableSceneOnlyFeatures(sawUnresolvedUse) {
 		sc.hasStaticSceneOnly = true
 	}
-	if sc.icon.usesCurrentColor {
+	if sc.doc.usesCurrentColor {
 		sc.usesCurrentColor = true
 	}
 	if sc.animSet != nil && sc.animSet.UsesCurrentColor() {
 		sc.usesCurrentColor = true
 	}
-	if sc.icon.gradHasCurrentColor {
+	if sc.doc.gradHasCurrentColor {
 		sc.gradHasCurrentColor = true
 		sc.hasStaticSceneOnly = true
 	}
 	if sc.usesCurrentColor {
-		sc.icon.usesCurrentColor = true
+		sc.doc.usesCurrentColor = true
 	}
 	return sc
 }

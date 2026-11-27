@@ -17,7 +17,7 @@ import (
 
 func TestDrawMapsTheViewBoxThroughTheGeoM(t *testing.T) {
 	d := parse(t, svgDoc("10 10 10 10", `<rect x="10" y="10" width="5" height="10" fill="#fff"/>`))
-	if x, y, w, h := d.ViewBox(); x != 10 || y != 10 || w != 10 || h != 10 {
+	if x, y, w, h := viewBox(d); x != 10 || y != 10 || w != 10 || h != 10 {
 		t.Fatalf("viewBox %v %v %v %v; want 10 10 10 10", x, y, w, h)
 	}
 	var g svgx.Matrix
@@ -387,12 +387,12 @@ func TestZeroAndNilDocumentSafe(t *testing.T) {
 	var zero svgx.Document
 	var nilDoc *svgx.Document
 	for _, d := range []*svgx.Document{&zero, nilDoc} {
-		if x, y, w, h := d.ViewBox(); x != 0 || y != 0 || w != 0 || h != 0 {
+		if x, y, w, h := viewBox(d); x != 0 || y != 0 || w != 0 || h != 0 {
 			t.Errorf("ViewBox = %v %v %v %v, want zeros", x, y, w, h)
 		}
 		dst := image.NewRGBA(image.Rect(0, 0, 8, 8))
-		d.Draw(dst, svgx.Matrix{})
-		d.Draw(nil, svgx.Matrix{})
+		d.Draw(dst, svgx.Matrix{}, staticOpts)
+		d.Draw(nil, svgx.Matrix{}, staticOpts)
 		b, err := d.MarshalBinary()
 		if err != nil {
 			t.Fatalf("MarshalBinary: %v", err)

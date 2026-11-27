@@ -17,60 +17,47 @@ import (
 	"github.com/ironpark/svgx"
 )
 
-// assertAllEntryPointsMatch verifies Draw, DrawErr, DrawWith(nil), DrawWithErr(nil),
-// DrawWith(&DrawOptions{}), DrawWithErr(&DrawOptions{}), Renderer.Draw, and Renderer.DrawErr
-// all produce byte-identical pixels and returns the rendered image.
+// assertAllEntryPointsMatch verifies that Document.Draw and Renderer.Draw,
+// each with static, nil and zero-value options, and ForceSceneDraw all produce
+// byte-identical pixels, and returns the rendered image.
 func assertAllEntryPointsMatch(t *testing.T, d *svgx.Document, bounds image.Rectangle, m svgx.Matrix) *image.RGBA {
 	t.Helper()
 	base := image.NewRGBA(bounds)
-	d.Draw(base, m)
+	if err := d.Draw(base, m, staticOpts); err != nil {
+		t.Fatalf("Draw(static): %v", err)
+	}
 
 	check := func(name string, got *image.RGBA) {
 		t.Helper()
 		if !bytes.Equal(base.Pix, got.Pix) {
-			t.Errorf("%s produced different pixels from Draw", name)
+			t.Errorf("%s produced different pixels from Draw(static)", name)
 		}
 	}
-
-	dst := image.NewRGBA(bounds)
-	if err := d.DrawErr(dst, m); err != nil {
-		t.Fatalf("DrawErr: %v", err)
-	}
-	check("DrawErr", dst)
-
-	dst = image.NewRGBA(bounds)
-	d.DrawWith(dst, m, nil)
-	check("DrawWith(nil)", dst)
-
-	dst = image.NewRGBA(bounds)
-	if err := d.DrawWithErr(dst, m, nil); err != nil {
-		t.Fatalf("DrawWithErr(nil): %v", err)
-	}
-	check("DrawWithErr(nil)", dst)
-
-	opts := &svgx.DrawOptions{}
-	dst = image.NewRGBA(bounds)
-	d.DrawWith(dst, m, opts)
-	check("DrawWith(opts)", dst)
-
-	dst = image.NewRGBA(bounds)
-	if err := d.DrawWithErr(dst, m, opts); err != nil {
-		t.Fatalf("DrawWithErr(opts): %v", err)
-	}
-	check("DrawWithErr(opts)", dst)
 
 	ren := d.NewRenderer()
 	defer ren.Release()
 
-	dst = image.NewRGBA(bounds)
-	ren.Draw(dst, m, nil)
-	check("Renderer.Draw(nil)", dst)
+	var dst *image.RGBA
+	for _, oc := range []struct {
+		name string
+		opts *svgx.DrawOptions
+	}{
+		{"static", staticOpts},
+		{"nil", nil},
+		{"zero", &svgx.DrawOptions{}},
+	} {
+		dst = image.NewRGBA(bounds)
+		if err := d.Draw(dst, m, oc.opts); err != nil {
+			t.Fatalf("Draw(%s): %v", oc.name, err)
+		}
+		check("Draw("+oc.name+")", dst)
 
-	dst = image.NewRGBA(bounds)
-	if err := ren.DrawErr(dst, m, opts); err != nil {
-		t.Fatalf("Renderer.DrawErr(opts): %v", err)
+		dst = image.NewRGBA(bounds)
+		if err := ren.Draw(dst, m, oc.opts); err != nil {
+			t.Fatalf("Renderer.Draw(%s): %v", oc.name, err)
+		}
+		check("Renderer.Draw("+oc.name+")", dst)
 	}
-	check("Renderer.DrawErr(opts)", dst)
 
 	dst = image.NewRGBA(bounds)
 	d.ForceSceneDraw(dst, m)
@@ -535,7 +522,7 @@ func TestObjectBoundingBoxUnitsAndMaskRegion(t *testing.T) {
 
 		// Also verify offset destination bounds match (0,0) bounds byte-for-byte.
 		off := image.NewRGBA(image.Rect(11, -7, 111, 43))
-		d.Draw(off, svgx.Matrix{})
+		d.Draw(off, svgx.Matrix{}, staticOpts)
 		if !bytes.Equal(img.Pix, off.Pix) {
 			t.Errorf("offset bounds render differed for mask region/OBB")
 		}
@@ -616,7 +603,7 @@ func TestIsolatedGroupOpacityAndGroupMask(t *testing.T) {
 
 		// Offset bounds match (0,0) bounds byte-for-byte.
 		off := image.NewRGBA(image.Rect(13, -9, 53, 31))
-		d.Draw(off, svgx.Matrix{})
+		d.Draw(off, svgx.Matrix{}, staticOpts)
 		if !bytes.Equal(img.Pix, off.Pix) {
 			t.Errorf("offset bounds nested isolated groups differed")
 		}
@@ -683,9 +670,9 @@ func TestIsolatedGroupOpacityAndGroupMask(t *testing.T) {
 		dst := image.NewRGBA(b)
 		rend := d.NewRenderer()
 		defer rend.Release()
-		rend.Draw(dst, svgx.Matrix{}, nil)
+		rend.Draw(dst, svgx.Matrix{}, staticOpts)
 		allocs := testing.AllocsPerRun(50, func() {
-			rend.Draw(dst, svgx.Matrix{}, nil)
+			rend.Draw(dst, svgx.Matrix{}, staticOpts)
 		})
 		if allocs > 2 {
 			t.Errorf("nested isolated group steady-state allocs = %.1f, want <= 2", allocs)
@@ -951,8 +938,8 @@ func TestAnimatedHrefAndMarkerPlacement(t *testing.T) {
 
 		d := parse(t, sb.String())
 		dst0 := image.NewRGBA(image.Rect(0, 0, 20, 20))
-		if err := d.DrawWithErr(dst0, svgx.Matrix{}, &svgx.DrawOptions{Time: 0}); err != nil {
-			t.Fatalf("t=0 DrawWithErr: %v", err)
+		if err := d.Draw(dst0, svgx.Matrix{}, &svgx.DrawOptions{Time: 0}); err != nil {
+			t.Fatalf("t=0 Draw: %v", err)
 		}
 		if c := dst0.RGBAAt(5, 5); c != (color.RGBA{0, 255, 0, 255}) {
 			t.Errorf("t=0 pixel = %v, want green", c)
@@ -961,9 +948,9 @@ func TestAnimatedHrefAndMarkerPlacement(t *testing.T) {
 		dst1 := image.NewRGBA(image.Rect(0, 0, 20, 20))
 		fillRGBA(dst1, color.RGBA{9, 8, 7, 255})
 		orig := append([]byte(nil), dst1.Pix...)
-		err := d.DrawWithErr(dst1, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond})
+		err := d.Draw(dst1, svgx.Matrix{}, &svgx.DrawOptions{Time: 1500 * time.Millisecond})
 		if !errors.Is(err, svgx.ErrExpansionLimit) {
-			t.Fatalf("t=1.5s DrawWithErr = %v, want ErrExpansionLimit", err)
+			t.Fatalf("t=1.5s Draw = %v, want ErrExpansionLimit", err)
 		}
 		if !bytes.Equal(dst1.Pix, orig) {
 			t.Errorf("dst modified on animated href ErrExpansionLimit")
@@ -1129,7 +1116,7 @@ func TestVerifierAuditRegressions(t *testing.T) {
 
 	t.Run("marker-opacity-and-clip-path-static-matches-scene", func(t *testing.T) {
 		// <marker opacity="0.5"> with overlapping shapes + <marker clip-path="url(#c)">
-		// must render identically across static Draw, DrawWith, Renderer, and ForceSceneDraw.
+		// must render identically across Document.Draw, Renderer.Draw, and ForceSceneDraw.
 		d := parse(t, svgDoc("0 0 60 40", `
 <defs>
   <clipPath id="halfClip"><rect x="0" y="0" width="5" height="10"/></clipPath>

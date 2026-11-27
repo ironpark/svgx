@@ -149,9 +149,9 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 					if sub.empty {
 						continue
 					}
-					u.AddPathClipped(it.path, m, it.style.UseNonZeroWinding, sub.rect, sub.mask)
+					u.AddPathClipped(it.path, m, it.style.useNonZeroWinding, sub.rect, sub.mask)
 				} else {
-					u.AddPath(it.path, m, it.style.UseNonZeroWinding)
+					u.AddPath(it.path, m, it.style.useNonZeroWinding)
 				}
 			}
 			areaLocal := u.Bounds()
@@ -213,14 +213,14 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		p.clips = newPainter(0, 0, nil, image.Rectangle{})
 	}
 	c := p.clips
-	c.Dasher.SetBounds(b.Dx(), b.Dy())
-	c.Dasher.ShareDrawBudget(p.Dasher)
-	c.Scanner.Targ = b
+	c.dasher.SetBounds(b.Dx(), b.Dy())
+	c.dasher.ShareDrawBudget(p.dasher)
+	c.scanner.Targ = b
 
 	// First pass: find touched bounding window without rasterizing.
-	c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = nil, nil, image.Rectangle{}
+	c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, nil, image.Rectangle{}
 	measureItemsBounds(c, fr, clips, items, 0, len(items), t, b)
-	area := c.Scanner.Touched
+	area := c.scanner.Touched
 	if parent.set {
 		area = area.Intersect(parent.rect.Add(b.Min))
 	}
@@ -229,13 +229,13 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 	}
 	if hasRegMask && !area.Empty() {
 		// Intersect area with the rotated/fractional mask region's touched bounds.
-		c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = nil, nil, image.Rectangle{}
+		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, nil, image.Rectangle{}
 		regStyle := defaultStyle
 		regStyle.m = sc.regWorld
 		regStyle.fillerColor = paint{color: whiteNRGBA}
-		svgp := svgPath{pathStyle: regStyle, Path: regPath}
+		svgp := svgPath{pathStyle: regStyle, path: regPath}
 		svgp.drawThrough(c, 1, t, clipResult{})
-		area = area.Intersect(c.Scanner.Touched)
+		area = area.Intersect(c.scanner.Touched)
 	}
 	if area.Empty() {
 		res := clipResult{set: true, empty: true}
@@ -246,9 +246,9 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 	var mask *image.Alpha
 	if sc.isMask {
 		dst := c.scratch(area)
-		c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = dst, nil, image.Rectangle{}
+		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = dst, nil, image.Rectangle{}
 		renderItemRange(c, fr, clips, items, 0, len(items), 1, t, b)
-		c.Scanner.Dest = nil
+		c.scanner.Dest = nil
 		mask = p.allocAlpha(area, false)
 		for i := range mask.Pix {
 			px := dst.Pix[4*i : 4*i+4 : 4*i+4]
@@ -257,20 +257,20 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		}
 		if hasRegMask {
 			regAlpha := p.allocAlpha(area, true)
-			c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = nil, regAlpha, image.Rectangle{}
+			c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, regAlpha, image.Rectangle{}
 			regStyle := defaultStyle
 			regStyle.m = sc.regWorld
 			regStyle.fillerColor = paint{color: whiteNRGBA}
-			svgp := svgPath{pathStyle: regStyle, Path: regPath}
+			svgp := svgPath{pathStyle: regStyle, path: regPath}
 			svgp.drawThrough(c, 1, t, clipResult{})
-			c.Scanner.DestAlpha = nil
+			c.scanner.DestAlpha = nil
 			for i := range mask.Pix {
 				mask.Pix[i] = uint8((uint32(mask.Pix[i])*uint32(regAlpha.Pix[i]) + 127) / 255)
 			}
 		}
 	} else {
 		mask = p.allocAlpha(area, true)
-		c.Scanner.Dest, c.Scanner.DestAlpha, c.Scanner.Touched = nil, mask, image.Rectangle{}
+		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, mask, image.Rectangle{}
 		for i := range items {
 			it := &items[i]
 			if it.kind != itemShape || !it.visible {
@@ -284,10 +284,10 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 				}
 			}
 			c.currentColor = it.style.color
-			svgp := svgPath{pathStyle: it.style, Path: it.path}
+			svgp := svgPath{pathStyle: it.style, path: it.path}
 			svgp.drawThroughTrim(c, 1, t, subClip, it.trim, it.lens)
 		}
-		c.Scanner.DestAlpha = nil
+		c.scanner.DestAlpha = nil
 	}
 
 	mask.Rect = mask.Rect.Sub(b.Min)

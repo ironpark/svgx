@@ -44,7 +44,7 @@ func benchmarkDraw(b *testing.B, src string, size int) {
 	g := scale(float64(size) / 100)
 	b.ReportAllocs()
 	for b.Loop() {
-		d.Draw(dst, g)
+		d.Draw(dst, g, staticOpts)
 	}
 }
 

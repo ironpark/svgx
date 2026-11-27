@@ -172,13 +172,14 @@ func TestSMILInterceptionB1AndCSSKeyframes(t *testing.T) {
 <use href="#gdef" x="70" y="10"/>
 </svg>`
 
-	icon, err := readIconStream(strings.NewReader(src))
+	icon, err := Parse(strings.NewReader(src))
 	if err != nil {
-		t.Fatalf("readIconStream failed on SMIL/CSS doc: %v", err)
+		t.Fatalf("Parse failed on SMIL/CSS doc: %v", err)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	p := newPainter(100, 100, img, img.Bounds())
-	icon.Draw(p, 1)
+	if err := icon.Draw(img, Matrix{}, staticOpts); err != nil {
+		t.Fatal(err)
+	}
 	if len(icon.NodeIDs()) == 0 {
 		t.Error("expected non-empty NodeIDs")
 	}

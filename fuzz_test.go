@@ -590,7 +590,7 @@ func fuzzBuildOverrides(ids []string, ovA, ovB, ovC float64, flags uint16, m svg
 func fuzzExerciseDocument(t *testing.T, doc *svgx.Document, allowNoBinaryForm bool) {
 	t.Helper()
 
-	vx, vy, vw, vh := doc.ViewBox()
+	vx, vy, vw, vh := viewBox(doc)
 	_ = doc.Animated()
 	_ = doc.UsesCurrentColor()
 	tl := doc.Timeline()
@@ -652,12 +652,12 @@ func fuzzExerciseDocument(t *testing.T, doc *svgx.Document, allowNoBinaryForm bo
 		mFit.Scale(32/vw, 32/vh)
 	}
 
-	// 1. Static DrawErr.
+	// 1. Static Draw.
 	fuzzFillSentinel(dst)
-	err := doc.DrawErr(dst, mFit)
-	fuzzCheckLimitUntouched(t, "DrawErr", err, dst)
+	err := doc.Draw(dst, mFit, staticOpts)
+	fuzzCheckLimitUntouched(t, "Draw", err, dst)
 
-	// 2. DrawWithErr at multiple timestamps + CurrentColor + Overrides (including Trim).
+	// 2. Draw at multiple timestamps + CurrentColor + Overrides (including Trim).
 	var firstTarget, lastTarget string
 	if len(ids) > 0 {
 		firstTarget = ids[0]
@@ -704,26 +704,26 @@ func fuzzExerciseDocument(t *testing.T, doc *svgx.Document, allowNoBinaryForm bo
 			_, _ = doc.Bounds(sampleIDs[0], opts)
 		}
 		fuzzFillSentinel(dst)
-		err := doc.DrawWithErr(dst, mFit, opts)
-		fuzzCheckLimitUntouched(t, fmt.Sprintf("DrawWithErr[%d]", i), err, dst)
+		err := doc.Draw(dst, mFit, opts)
+		fuzzCheckLimitUntouched(t, fmt.Sprintf("Draw[%d]", i), err, dst)
 	}
 
-	// 3. Renderer.DrawErr across multiple frames, rotated transform, and non-zero destination origin.
+	// 3. Renderer.Draw across multiple frames, rotated transform, and non-zero destination origin.
 	mRot := mFit
 	mRot.Rotate(0.3)
 	r := doc.NewRenderer()
 	defer r.Release()
 	fuzzFillSentinel(dst)
-	err = r.DrawErr(dst, svgx.Matrix{}, nil)
-	fuzzCheckLimitUntouched(t, "Renderer.DrawErr(nil)", err, dst)
+	err = r.Draw(dst, svgx.Matrix{}, staticOpts)
+	fuzzCheckLimitUntouched(t, "Renderer.Draw(static)", err, dst)
 
 	fuzzFillSentinel(dstOff)
-	err = r.DrawErr(dstOff, mRot, drawOptsList[1])
-	fuzzCheckLimitUntouched(t, "Renderer.DrawErr(off,rot)", err, dstOff)
+	err = r.Draw(dstOff, mRot, drawOptsList[1])
+	fuzzCheckLimitUntouched(t, "Renderer.Draw(off,rot)", err, dstOff)
 
 	fuzzFillSentinel(dst)
-	err = r.DrawErr(dst, mFit, drawOptsList[2])
-	fuzzCheckLimitUntouched(t, "Renderer.DrawErr(2)", err, dst)
+	err = r.Draw(dst, mFit, drawOptsList[2])
+	fuzzCheckLimitUntouched(t, "Renderer.Draw(2)", err, dst)
 	r.Release()
 
 	// 4. MarshalBinary -> UnmarshalBinary round-trip.
@@ -738,17 +738,17 @@ func fuzzExerciseDocument(t *testing.T, doc *svgx.Document, allowNoBinaryForm bo
 	if err := round.UnmarshalBinary(bin); err != nil {
 		t.Fatalf("UnmarshalBinary failed on MarshalBinary output (%d bytes): %v", len(bin), err)
 	}
-	rx, ry, rw, rh := round.ViewBox()
+	rx, ry, rw, rh := viewBox(&round)
 	if !fuzzFloatEq(vx, rx) || !fuzzFloatEq(vy, ry) || !fuzzFloatEq(vw, rw) || !fuzzFloatEq(vh, rh) {
 		t.Fatalf("round-trip ViewBox mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)", rx, ry, rw, rh, vx, vy, vw, vh)
 	}
 	fuzzFillSentinel(dst)
-	err = round.DrawErr(dst, mFit)
-	fuzzCheckLimitUntouched(t, "roundtrip DrawErr", err, dst)
+	err = round.Draw(dst, mFit, staticOpts)
+	fuzzCheckLimitUntouched(t, "roundtrip Draw", err, dst)
 
 	fuzzFillSentinel(dst)
-	err = round.DrawWithErr(dst, mFit, drawOptsList[0])
-	fuzzCheckLimitUntouched(t, "roundtrip DrawWithErr", err, dst)
+	err = round.Draw(dst, mFit, drawOptsList[0])
+	fuzzCheckLimitUntouched(t, "roundtrip Draw", err, dst)
 
 	bin2, err := round.MarshalBinary()
 	if err != nil {
@@ -851,15 +851,15 @@ func FuzzParseAndAnimateRaw(f *testing.F) {
 
 		dst := image.NewRGBA(image.Rect(0, 0, 32, 32))
 		fuzzFillSentinel(dst)
-		err = doc.DrawWithErr(dst, m, opts)
-		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw DrawWithErr", err, dst)
+		err = doc.Draw(dst, m, opts)
+		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Draw", err, dst)
 
 		r := doc.NewRenderer()
 		defer r.Release()
 
 		fuzzFillSentinel(dst)
-		err = r.DrawErr(dst, m, opts)
-		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.DrawErr(1)", err, dst)
+		err = r.Draw(dst, m, opts)
+		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.Draw(1)", err, dst)
 
 		// Exercise Renderer reuse with a second frame and a clean identity frame.
 		var ts2 time.Duration
@@ -874,12 +874,12 @@ func FuzzParseAndAnimateRaw(f *testing.F) {
 			Overrides:    ov,
 		}
 		fuzzFillSentinel(dst)
-		err = r.DrawErr(dst, svgx.Matrix{}, opts2)
-		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.DrawErr(2)", err, dst)
+		err = r.Draw(dst, svgx.Matrix{}, opts2)
+		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.Draw(2)", err, dst)
 
 		fuzzFillSentinel(dst)
-		err = r.DrawErr(dst, svgx.Matrix{}, nil)
-		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.DrawErr(nil)", err, dst)
+		err = r.Draw(dst, svgx.Matrix{}, staticOpts)
+		fuzzCheckLimitUntouched(t, "FuzzParseAndAnimateRaw Renderer.Draw(static)", err, dst)
 	})
 }
 
@@ -948,11 +948,11 @@ func TestFuzzRegressions(t *testing.T) {
 					},
 				}
 				fuzzFillSentinel(dst)
-				err := doc.DrawWithErr(dst, m, opts)
-				fuzzCheckLimitUntouched(t, "extreme DrawWithErr", err, dst)
+				err := doc.Draw(dst, m, opts)
+				fuzzCheckLimitUntouched(t, "extreme Draw", err, dst)
 				fuzzFillSentinel(dst)
-				err = r.DrawErr(dst, m, opts)
-				fuzzCheckLimitUntouched(t, "extreme Renderer.DrawErr", err, dst)
+				err = r.Draw(dst, m, opts)
+				fuzzCheckLimitUntouched(t, "extreme Renderer.Draw", err, dst)
 			}
 		}
 	})
@@ -977,7 +977,7 @@ func TestFuzzRegressions(t *testing.T) {
 			t.Fatalf("Parse prime: %v", err)
 		}
 		dst := image.NewRGBA(image.Rect(0, 0, 32, 32))
-		primeDoc.Draw(dst, svgx.NewMatrix(2, 0, 0, 2, 0, 0))
+		primeDoc.Draw(dst, svgx.NewMatrix(2, 0, 0, 2, 0, 0), staticOpts)
 
 		// Now draw a path with no leading M and a 1-element dasharray.
 		repro := `<svg><g stroke="#262"><path d="L95,24" stroke-dasharray="3 5" stroke-dashArrAY="4" e="" e=""/></g></svg>`
@@ -992,18 +992,18 @@ func TestFuzzRegressions(t *testing.T) {
 				"__fuzz_target__": svgx.NodeOverride{}.Translate(0, 0),
 			},
 		}
-		if err := doc.DrawWithErr(dst, m, opts); err != nil {
-			t.Fatalf("DrawWithErr: %v", err)
+		if err := doc.Draw(dst, m, opts); err != nil {
+			t.Fatalf("Draw: %v", err)
 		}
 		r := doc.NewRenderer()
 		defer r.Release()
-		if err := r.DrawErr(dst, m, opts); err != nil {
-			t.Fatalf("Renderer.DrawErr: %v", err)
+		if err := r.Draw(dst, m, opts); err != nil {
+			t.Fatalf("Renderer.Draw: %v", err)
 		}
 	})
 
 	// Phase 2 regression: animated href switching into expansion bomb must return
-	// ErrExpansionLimit and leave dst untouched across DrawWithErr, Renderer.DrawErr,
+	// ErrExpansionLimit and leave dst untouched across Draw, Renderer.Draw,
 	// and binary v3 round-trip.
 	t.Run("animated-href-expansion-limit-untouched", func(t *testing.T) {
 		src := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><defs><rect id="safe" width="10" height="10" fill="#0f0"/><g id="b0"><rect width="1" height="1"/><rect width="1" height="1"/><rect width="1" height="1"/><rect width="1" height="1"/></g><g id="b1"><use href="#b0"/><use href="#b0"/><use href="#b0"/><use href="#b0"/></g><g id="b2"><use href="#b1"/><use href="#b1"/><use href="#b1"/><use href="#b1"/></g><g id="b3"><use href="#b2"/><use href="#b2"/><use href="#b2"/><use href="#b2"/></g><g id="b4"><use href="#b3"/><use href="#b3"/><use href="#b3"/><use href="#b3"/></g><g id="b5"><use href="#b4"/><use href="#b4"/><use href="#b4"/><use href="#b4"/></g><g id="b6"><use href="#b5"/><use href="#b5"/><use href="#b5"/><use href="#b5"/></g><g id="b7"><use href="#b6"/><use href="#b6"/><use href="#b6"/><use href="#b6"/></g><g id="b8"><use href="#b7"/><use href="#b7"/><use href="#b7"/><use href="#b7"/></g></defs><use id="uBomb" href="#safe"><set attributeName="href" to="#b8" begin="0.4s"/></use></svg>`
@@ -1016,22 +1016,22 @@ func TestFuzzRegressions(t *testing.T) {
 			dst := image.NewRGBA(image.Rect(0, 0, 20, 20))
 			optsBomb := &svgx.DrawOptions{Time: 500 * time.Millisecond}
 			fuzzFillSentinel(dst)
-			if err := d.DrawWithErr(dst, svgx.Matrix{}, optsBomb); !errors.Is(err, svgx.ErrExpansionLimit) {
-				t.Fatalf("%s DrawWithErr: got err=%v, want ErrExpansionLimit", label, err)
+			if err := d.Draw(dst, svgx.Matrix{}, optsBomb); !errors.Is(err, svgx.ErrExpansionLimit) {
+				t.Fatalf("%s Draw: got err=%v, want ErrExpansionLimit", label, err)
 			}
-			fuzzCheckLimitUntouched(t, label+" DrawWithErr", svgx.ErrExpansionLimit, dst)
+			fuzzCheckLimitUntouched(t, label+" Draw", svgx.ErrExpansionLimit, dst)
 
 			r := d.NewRenderer()
 			defer r.Release()
 			fuzzFillSentinel(dst)
-			if err := r.DrawErr(dst, svgx.Matrix{}, optsBomb); !errors.Is(err, svgx.ErrExpansionLimit) {
-				t.Fatalf("%s Renderer.DrawErr: got err=%v, want ErrExpansionLimit", label, err)
+			if err := r.Draw(dst, svgx.Matrix{}, optsBomb); !errors.Is(err, svgx.ErrExpansionLimit) {
+				t.Fatalf("%s Renderer.Draw: got err=%v, want ErrExpansionLimit", label, err)
 			}
-			fuzzCheckLimitUntouched(t, label+" Renderer.DrawErr", svgx.ErrExpansionLimit, dst)
+			fuzzCheckLimitUntouched(t, label+" Renderer.Draw", svgx.ErrExpansionLimit, dst)
 
 			// Subsequent under-budget frame on same Renderer must succeed cleanly.
-			if err := r.DrawErr(dst, svgx.Matrix{}, &svgx.DrawOptions{Time: 100 * time.Millisecond}); err != nil {
-				t.Fatalf("%s Renderer recovery DrawErr: %v", label, err)
+			if err := r.Draw(dst, svgx.Matrix{}, &svgx.DrawOptions{Time: 100 * time.Millisecond}); err != nil {
+				t.Fatalf("%s Renderer recovery Draw: %v", label, err)
 			}
 		}
 		checkDoc("parsed", doc)

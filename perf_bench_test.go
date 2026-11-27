@@ -67,7 +67,7 @@ func BenchmarkDP1Clip(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				rend.Draw(dst, m, nil)
+				rend.Draw(dst, m, staticOpts)
 			}
 		})
 	}
@@ -111,7 +111,7 @@ func BenchmarkDP2Gradient(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				rend.Draw(dst, m, nil)
+				rend.Draw(dst, m, staticOpts)
 			}
 		})
 	}

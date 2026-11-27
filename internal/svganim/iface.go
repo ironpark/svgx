@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package svganim parses and evaluates SMIL animations, CSS @keyframes, CSS
-// stylesheets, and SVG/CSS property values for internal/oksvg.
+// stylesheets, and SVG/CSS property values for package svgx.
 package svganim
 
 import (

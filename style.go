@@ -12,17 +12,17 @@ import (
 
 // pathStyle holds the state of the SVG style.
 type pathStyle struct {
-	FillOpacity, LineOpacity          float64
-	LineWidth, DashOffset, MiterLimit float64
-	Dash                              []float64
-	UseNonZeroWinding                 bool
+	fillOpacity, lineOpacity          float64
+	lineWidth, dashOffset, miterLimit float64
+	dash                              []float64
+	useNonZeroWinding                 bool
 	nonZeroClip                       bool // clip-rule: nonzero, for a clipPath's shapes
 	displayNone                       bool // element or ancestor has display:none
 	fillerColor, linerColor           paint
-	LineGap                           rasterx.GapFunc
-	LeadLineCap                       rasterx.CapFunc // This is used if different than LineCap
-	LineCap                           rasterx.CapFunc
-	LineJoin                          rasterx.JoinMode
+	lineGap                           rasterx.GapFunc
+	leadLineCap                       rasterx.CapFunc // This is used if different than lineCap
+	lineCap                           rasterx.CapFunc
+	lineJoin                          rasterx.JoinMode
 	m                                 rasterx.Matrix2D // current transform
 	// clip is the clip or mask the shapes are drawn through, inherited by
 	// a group's; nil for none. See clip.go.
@@ -57,7 +57,7 @@ var currentColorMark color.Color = currentColorSentinel{}
 // defaultStyle sets the default pathStyle to fill black, winding rule,
 // full opacity, no stroke, ButtCap line end and Bevel line connect.
 var defaultStyle = pathStyle{
-	FillOpacity: 1.0, LineOpacity: 1.0, LineWidth: 2.0, MiterLimit: 4.0,
-	UseNonZeroWinding: true, nonZeroClip: true, fillerColor: paint{color: color.NRGBA{0x00, 0x00, 0x00, 0xff}},
-	LineCap: rasterx.ButtCap, LineJoin: rasterx.Bevel, m: rasterx.Identity,
+	fillOpacity: 1.0, lineOpacity: 1.0, lineWidth: 2.0, miterLimit: 4.0,
+	useNonZeroWinding: true, nonZeroClip: true, fillerColor: paint{color: color.NRGBA{0x00, 0x00, 0x00, 0xff}},
+	lineCap: rasterx.ButtCap, lineJoin: rasterx.Bevel, m: rasterx.Identity,
 }

@@ -26,13 +26,13 @@ type captured struct {
 // clipPath, a mask or a marker being read, or one beginning. A gradient
 // there, and its stops, are not: they are read where they are, as in
 // defs, their ids the document's.
-func (c *iconCursor) capturing(se xml.StartElement) bool {
+func (c *parser) capturing(se xml.StartElement) bool {
 	if c.capture != nil && (c.inGrad || isGradient(se.Name.Local)) {
 		return false
 	}
 	if c.capture != nil {
 		c.captureDepth++
-		c.capture.defs = append(c.capture.defs, definition{Tag: se.Name.Local, Attrs: se.Attr})
+		c.capture.defs = append(c.capture.defs, definition{tag: se.Name.Local, attrs: se.Attr})
 		return true
 	}
 	id := ""
@@ -45,12 +45,12 @@ func (c *iconCursor) capturing(se xml.StartElement) bool {
 	case "clipPath", "mask":
 		c.capture = &captured{mask: se.Name.Local == "mask", attrs: se.Attr}
 		if id != "" {
-			c.icon.clips[id] = c.capture
+			c.doc.clips[id] = c.capture
 		}
 	case "marker":
 		c.capture = &captured{attrs: se.Attr, marker: parseMarkerAttrs(se.Attr)}
 		if id != "" {
-			c.icon.markers[id] = c.capture
+			c.doc.markers[id] = c.capture
 		}
 	default:
 		return false
@@ -61,7 +61,7 @@ func (c *iconCursor) capturing(se xml.StartElement) bool {
 
 // endCapture reports whether se ends an element kept by capturing, or the
 // element it began.
-func (c *iconCursor) endCapture(se xml.EndElement) bool {
+func (c *parser) endCapture(se xml.EndElement) bool {
 	if c.capture == nil || c.inGrad {
 		return false
 	}
@@ -71,7 +71,7 @@ func (c *iconCursor) endCapture(se xml.EndElement) bool {
 	}
 	c.captureDepth--
 	if se.Name.Local == "g" {
-		c.capture.defs = append(c.capture.defs, definition{Tag: "endg"})
+		c.capture.defs = append(c.capture.defs, definition{tag: "endg"})
 	}
 	return true
 }
@@ -95,35 +95,35 @@ func urlID(v string) string {
 // the document's, under the transform m and the default style: what a clip
 // or mask covers, or a marker's shapes. A marker's are added to the
 // document's paths too, as add says; a clip's are returned.
-func (c *iconCursor) expandCaptured(def *captured, m rasterx.Matrix2D, add bool) ([]svgPath, error) {
+func (c *parser) expandCaptured(def *captured, m rasterx.Matrix2D, add bool) ([]svgPath, error) {
 	c.depth++
-	if c.depth > maxNestingDepth {
+	if c.depth > c.doc.limits.depth {
 		c.depth--
 		return nil, ErrNestingDepth
 	}
-	start := len(c.icon.SVGPaths)
-	stack := c.StyleStack
+	start := len(c.doc.paths)
+	stack := c.styleStack
 	inDefs := c.inDefs
 	c.inDefs = false
 	defer func() {
 		c.inDefs = inDefs
-		c.StyleStack = stack
+		c.styleStack = stack
 		c.depth--
 	}()
 	base := defaultStyle
 	base.m = m
-	c.StyleStack = []pathStyle{base}
+	c.styleStack = []pathStyle{base}
 	// The element's own transform, as a clipPath's, places what it holds,
 	// and its rules are its shapes'.
-	if err := c.PushStyle(placing(def.attrs)); err != nil {
+	if err := c.pushStyle(placing(def.attrs)); err != nil {
 		return nil, err
 	}
 	err := c.expandDefs(def.defs)
 	if add || err != nil {
 		return nil, err
 	}
-	paths := slices.Clone(c.icon.SVGPaths[start:])
-	c.icon.SVGPaths = c.icon.SVGPaths[:start]
+	paths := slices.Clone(c.doc.paths[start:])
+	c.doc.paths = c.doc.paths[:start]
 	return paths, nil
 }
 

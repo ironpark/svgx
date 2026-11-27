@@ -1,6 +1,6 @@
 # svgx
 
-`svgx` is a pure-Go CPU SVG parser, animation evaluator, and deterministic 2D rasterizer that draws into standard library `*image.RGBA` images.
+`svgx` is a pure-Go CPU SVG parser, animation evaluator, and deterministic 2D rasterizer that draws into standard library images (`*image.RGBA` directly, any other `draw.Image` through a copy).
 
 It combines a hardened, heavily extended SVG engine (originally forked from `srwiley/oksvg` and `srwiley/rasterx`, with SMIL/CSS animation support and public API originated in [ggfx](https://github.com/ironpark/ggfx)) into a single standalone module with only `golang.org/x/image` as an external dependency and no cgo or GPU requirement.
 
@@ -10,10 +10,10 @@ It combines a hardened, heavily extended SVG engine (originally forked from `srw
 - **SVG 1.1 subset**: paths, basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), groups, `<defs>`, forward-referenced `<use>`, transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, and CSS stylesheets (including attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags).
 - **SMIL & CSS animations**: `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, CSS `@keyframes`, animated `href` / `xlink:href` on `<use>`, animated `<marker>` references and placement attributes (`refX`, `refY`, `markerWidth`, `markerHeight`, `orient`, `markerUnits`, `viewBox`), and timeline queries (`Animated`, `Timeline`, `NextChange`).
 - **Programmatic overrides**: override transforms (`Translate`, `Rotate`, `Scale`, `Skew`, `Pivot`, `Matrix`), paint (`Fill`, `Stroke`, `Color`, `currentColor`), opacity, visibility, stroke dashes, and normalized arc-length stroke trimming (`Trim`) by element ID without mutating the parsed `Document`.
-- **Concurrency & pooling**: `*Document` is immutable and goroutine-safe (`Draw` / `DrawWith`); stateful `*Renderer` reuses scratch buffers for per-frame rendering.
+- **Concurrency & pooling**: `*Document` is immutable and goroutine-safe (`Draw`); stateful `*Renderer` reuses scratch buffers for per-frame rendering.
 - **Binary document cache**: `Document.MarshalBinary` / `UnmarshalBinary` encodes parsed documents into a compact versioned binary format to skip XML parsing at startup (v1/v2 compact path encoding for static plain-color / `currentColor` icons; v3 full-document encoding covering gradients, clips, masks, markers, isolated groups, forward `<use>`, CSS stylesheets, named nodes, and SMIL/CSS animations; backwards compatible with v1/v2).
 - **Cross-architecture deterministic output**: avoids fused multiply-add (FMA) drift across `amd64`, `arm64`, and `wasm` so pixel output is bit-for-bit identical everywhere.
-- **Untrusted input hardening**: enforces nesting depth (`ErrNestingDepth`), expansion budgets (`ErrExpansionLimit`), and bounded dash generation with duty-cycle fallback. Use `DrawErr`, `DrawWithErr`, or `Renderer.DrawErr` to observe draw-time limit errors without modifying the destination image.
+- **Untrusted input hardening**: enforces nesting depth (`ErrNestingDepth`), expansion budgets (`ErrExpansionLimit`), and bounded dash generation with duty-cycle fallback. The limits default to `DefaultMaxNestingDepth` / `DefaultMaxExpandedElements` and can be set per document with `ParseWithOptions`. `Draw` returns a limit error without modifying the destination image.
 
 ## Installation
 
@@ -31,13 +31,16 @@ if err != nil {
 	return err
 }
 
-_, _, w, h := doc.ViewBox()
 dst := image.NewRGBA(image.Rect(0, 0, 128, 128))
 
-var m svgx.Matrix
-m.Scale(128/w, 128/h)
-doc.Draw(dst, m)
+// FitMatrix maps the viewBox into 128×128, scaled uniformly and centered.
+// A nil *DrawOptions draws the document at time zero.
+if err := doc.Draw(dst, doc.FitMatrix(128, 128), nil); err != nil {
+	return err // ErrNestingDepth or ErrExpansionLimit; dst is untouched
+}
 ```
+
+`Matrix` converts to and from `f64.Aff3` (`golang.org/x/image/math/f64`) with `Matrix.Aff3` and `MatrixFromAff3`.
 
 ### Animations, `currentColor`, and node overrides
 
@@ -56,15 +59,30 @@ opts := &svgx.DrawOptions{
 	},
 }
 
-rend.Draw(dst, m, opts)
+if err := rend.Draw(dst, m, opts); err != nil {
+	return err
+}
 ```
+
+Set `DrawOptions.Static` to draw the document's base rendering with its animations ignored; `CurrentColor` and `Overrides` still apply.
+
+### Untrusted input
+
+```go
+doc, err := svgx.ParseWithOptions(r, &svgx.ParseOptions{
+	MaxNestingDepth:     64,
+	MaxExpandedElements: 4096,
+})
+```
+
+The limits hold at parse time and again on every `Draw`, since animation can change what a `<use>` or marker expands to.
 
 ### Binary serialization
 
 ```go
 // Encodes static plain-color / currentColor icons as compact v1/v2, and full
 // documents (gradients, clips, masks, markers, groups, CSS, animations) as v3.
-data, err := doc.MarshalBinary()
+data, err := doc.MarshalBinary() // or doc.AppendBinary(buf)
 if err != nil {
 	return err
 }

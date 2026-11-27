@@ -17,15 +17,15 @@ import (
 // svgPath binds a style to a path.
 type svgPath struct {
 	pathStyle
-	Path rasterx.Path
+	path rasterx.Path
 }
 
-// DrawTransformed draws the compiled svgPath with p while applying transform t.
-func (svgp *svgPath) DrawTransformed(p *painter, opacity float64, t rasterx.Matrix2D) {
+// draw draws the compiled svgPath with p while applying transform t.
+func (svgp *svgPath) draw(p *painter, opacity float64, t rasterx.Matrix2D) {
 	svgp.drawThrough(p, opacity, t, clipResult{})
 }
 
-// drawThrough draws the path as DrawTransformed does, clipped or masked by
+// drawThrough draws the path as draw does, clipped or masked by
 // clip where it is set; see clip.go. It leaves svgp as it is,
 // so that a document can be drawn from goroutines at once.
 func (svgp *svgPath) drawThrough(p *painter, opacity float64, t rasterx.Matrix2D, clip clipResult) {
@@ -36,26 +36,26 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 	if clip.empty {
 		return
 	}
-	r, rf, adder := p.Dasher, &p.Dasher.Filler, &p.adder
+	r, rf, adder := p.dasher, &p.dasher.Filler, &p.adder
 	adder.M = t.Mult(svgp.m)
 	fill := !svgp.fillerColor.none()
 	if clip.set {
-		p.Scanner.SetClip(clip.rect)
-		p.Scanner.SetAlphaMask(clip.mask)
+		p.scanner.SetClip(clip.rect)
+		p.scanner.SetAlphaMask(clip.mask)
 		defer func() {
-			p.Scanner.SetClip(image.Rectangle{})
-			p.Scanner.SetAlphaMask(nil)
+			p.scanner.SetClip(image.Rectangle{})
+			p.scanner.SetAlphaMask(nil)
 		}()
 	}
 	if fill {
 		r.Clear()
 		adder.Adder = rf
-		svgp.Path.AddTo(adder)
-		rf.SetWinding(svgp.UseNonZeroWinding)
-		rf.SetPaint(svgp.fillerColor.paint(p, svgp.Path, svgp.FillOpacity*opacity, adder.M))
+		svgp.path.AddTo(adder)
+		rf.SetWinding(svgp.useNonZeroWinding)
+		rf.SetPaint(svgp.fillerColor.paint(p, svgp.path, svgp.fillOpacity*opacity, adder.M))
 		rf.Draw()
 	}
-	if !svgp.linerColor.none() && svgp.LineWidth > 0 {
+	if !svgp.linerColor.none() && svgp.lineWidth > 0 {
 		tMode, trimA, trimB := trim.classify()
 		if tMode == trimEmpty {
 			return
@@ -65,17 +65,17 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 		// fills it all, whatever the fill's rule.
 		r.SetWinding(true)
 		adder.Adder = r
-		lineGap := svgp.LineGap
+		lineGap := svgp.lineGap
 		if lineGap == nil {
-			lineGap = defaultStyle.LineGap
+			lineGap = defaultStyle.lineGap
 		}
-		lineCap := svgp.LineCap
+		lineCap := svgp.lineCap
 		if lineCap == nil {
-			lineCap = defaultStyle.LineCap
+			lineCap = defaultStyle.lineCap
 		}
 		leadLineCap := lineCap
-		if svgp.LeadLineCap != nil {
-			leadLineCap = svgp.LeadLineCap
+		if svgp.leadLineCap != nil {
+			leadLineCap = svgp.leadLineCap
 		}
 		// A stroke is as wide as its transform makes it: user units, not
 		// pixels. Where the transform keeps shapes, turning and scaling
@@ -94,8 +94,8 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 		if scale == 0 {
 			return // nothing of the picture is left to see
 		}
-		boundsOnly := p.Scanner.Dest == nil && p.Scanner.DestAlpha == nil
-		dash := svgp.Dash
+		boundsOnly := p.scanner.Dest == nil && p.scanner.DestAlpha == nil
+		dash := svgp.dash
 		if boundsOnly {
 			// Measurement pass uses the undashed stroke envelope so dash
 			// generation and per-draw transition charging happen only once,
@@ -120,18 +120,18 @@ func (svgp *svgPath) drawThroughTrim(p *painter, opacity float64, t rasterx.Matr
 		}
 		// The stroker halves the width: rounded to a whole half, it is
 		// within a 64th of what was asked for.
-		r.SetStroke(2*fixed.Int26_6(math.Round(svgp.LineWidth*scale*32)),
-			fixed.Int26_6(svgp.MiterLimit*64), leadLineCap, lineCap,
-			lineGap, svgp.LineJoin, dash, svgp.DashOffset*scale)
+		r.SetStroke(2*fixed.Int26_6(math.Round(svgp.lineWidth*scale*32)),
+			fixed.Int26_6(svgp.miterLimit*64), leadLineCap, lineCap,
+			lineGap, svgp.lineJoin, dash, svgp.dashOffset*scale)
 		if tMode == trimCut {
 			if lt == nil {
-				lt = buildLengthTable(svgp.Path)
+				lt = buildLengthTable(svgp.path)
 			}
-			emitTrimmedStroke(lt, trimA, trimB, adder.M, r, len(r.Dashes) > 0, svgp.DashOffset, scale)
+			emitTrimmedStroke(lt, trimA, trimB, adder.M, r, len(r.Dashes) > 0, svgp.dashOffset, scale)
 		} else {
-			svgp.Path.AddTo(adder)
+			svgp.path.AddTo(adder)
 		}
-		r.SetPaint(svgp.linerColor.paint(p, svgp.Path, svgp.LineOpacity*opacity, m))
+		r.SetPaint(svgp.linerColor.paint(p, svgp.path, svgp.lineOpacity*opacity, m))
 		r.Draw()
 	}
 }
