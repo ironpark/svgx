@@ -84,7 +84,7 @@ func (o *ParseOptions) limits() limits {
 // empty document that draws nothing.
 type Document struct {
 	limits  limits
-	viewBox struct{ X, Y, W, H float64 }
+	viewBox Rect
 	grads   map[string]*rasterx.Gradient
 	paths   []svgPath
 
@@ -130,7 +130,7 @@ func (d *Document) ViewBox() Rect {
 	if d == nil {
 		return Rect{}
 	}
-	return Rect(d.viewBox)
+	return d.viewBox
 }
 
 // FitMatrix returns the matrix that maps the document's viewBox into a

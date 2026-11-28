@@ -264,7 +264,7 @@ func (s *Document) AppendBinary(b []byte) ([]byte, error) {
 	return nil, ErrNoBinaryForm
 }
 
-func appendBinaryCompact(b []byte, version byte, viewBox struct{ X, Y, W, H float64 }, paths []svgPath) ([]byte, error) {
+func appendBinaryCompact(b []byte, version byte, viewBox Rect, paths []svgPath) ([]byte, error) {
 	b = append(b, version)
 	for _, v := range []float64{viewBox.X, viewBox.Y, viewBox.W, viewBox.H} {
 		b = appendFloat(b, v)
@@ -414,7 +414,7 @@ func (s *Document) appendBinaryV3(b []byte) ([]byte, error) {
 					return nil, ErrNoBinaryForm
 				}
 			}
-			hasBounds := g.Bounds != s.viewBox
+			hasBounds := Rect(g.Bounds) != s.viewBox
 			if hasBounds {
 				if !isFinite(g.Bounds.X) || !isFinite(g.Bounds.Y) || !isFinite(g.Bounds.W) || !isFinite(g.Bounds.H) {
 					return nil, ErrNoBinaryForm

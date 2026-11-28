@@ -63,7 +63,7 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 				ev.applyMarkerAnimations(mElem, mMask, &pm)
 			}
 		}
-		if pm.w <= 0 || pm.h <= 0 || (pm.hasViewBox && (pm.viewBox[2] <= 0 || pm.viewBox[3] <= 0)) {
+		if pm.w <= 0 || pm.h <= 0 || (pm.hasViewBox && (pm.viewBox.W <= 0 || pm.viewBox.H <= 0)) {
 			continue
 		}
 		mWorld := pm.place(shapeWorld, v, first, lineWidth)
@@ -269,11 +269,11 @@ func (ev *evaluator) applyMarkerAnimations(mElem svganim.ElemID, mask svganim.Pr
 		if pm.hasViewBox {
 			base = svganim.Value{
 				Kind: svganim.ValRect,
-				Rect: svganim.Rect{X: pm.viewBox[0], Y: pm.viewBox[1], W: pm.viewBox[2], H: pm.viewBox[3]},
+				Rect: svganim.Rect(pm.viewBox),
 			}
 		}
 		if v, ok := a.Eval(mElem, svganim.PropViewBox, t, base, &ctx); ok && v.Kind == svganim.ValRect {
-			pm.viewBox = [4]float64{v.Rect.X, v.Rect.Y, max(0, v.Rect.W), max(0, v.Rect.H)}
+			pm.viewBox = Rect{X: v.Rect.X, Y: v.Rect.Y, W: max(0, v.Rect.W), H: max(0, v.Rect.H)}
 			pm.hasViewBox = true
 			scaleDirty = true
 		}

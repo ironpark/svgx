@@ -392,15 +392,15 @@ func TestGradOpaqueRowsMatchAt(t *testing.T) {
 	}
 	grads := []*Gradient{
 		// Horizontal linear
-		{Points: [5]float64{0, 0, 1, 0, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 1, 0, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Vertical linear
-		{Points: [5]float64{0, 0, 0, 1, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 0, 1, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Diagonal linear
-		{Points: [5]float64{0, 0, 1, 1, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 1, 1, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Radial centered
-		{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5}, IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5}, IsRadial: true, Bounds: Rect{10, 10, 80, 80}},
 		// Radial focal
-		{Points: [5]float64{0.5, 0.5, 0.25, 0.3, 0.5}, IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0.5, 0.5, 0.25, 0.3, 0.5}, IsRadial: true, Bounds: Rect{10, 10, 80, 80}},
 	}
 
 	const n = 110

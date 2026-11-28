@@ -483,7 +483,7 @@ func TestGradient(t *testing.T) {
 	)
 
 	linearGradient := &Gradient{Points: [5]float64{0, 0, 1, 0, 0},
-		IsRadial: false, Bounds: struct{ X, Y, W, H float64 }{
+		IsRadial: false, Bounds: Rect{
 			X: 50, Y: 50, W: 100, H: 100}, Matrix: Identity}
 
 	linearGradient.Stops = []GradStop{
@@ -493,7 +493,7 @@ func TestGradient(t *testing.T) {
 	}
 
 	radialGradient := &Gradient{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5},
-		IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{
+		IsRadial: true, Bounds: Rect{
 			X: 230, Y: 230, W: 100, H: 100},
 		Matrix: Identity, Spread: ReflectSpread}
 
@@ -676,7 +676,7 @@ func TestLargeAndOffsetDestinations(t *testing.T) {
 		d.Draw()
 		d.Clear()
 		g := &Gradient{Points: [5]float64{0.5, 0.5, 0.3, 0.2, 0.5}, IsRadial: true,
-			Bounds: struct{ X, Y, W, H float64 }{X: 100, Y: 100, W: 500, H: 400},
+			Bounds: Rect{X: 100, Y: 100, W: 500, H: 400},
 			Matrix: Identity, Spread: RepeatSpread, Stops: []GradStop{
 				{StopColor: colornames.Gold, Offset: 0, Opacity: 1},
 				{StopColor: colornames.Navy, Offset: 1, Opacity: 0.5},
@@ -695,7 +695,7 @@ func TestTranslucentColors(t *testing.T) {
 	scannerGV := NewScannerGV(200, 100, img, img.Bounds())
 	f := NewFiller(200, 100, scannerGV)
 	g := &Gradient{Points: [5]float64{0, 0, 1, 0, 0}, Matrix: Identity,
-		Bounds: struct{ X, Y, W, H float64 }{X: 10, Y: 10, W: 180, H: 40},
+		Bounds: Rect{X: 10, Y: 10, W: 180, H: 40},
 		Stops: []GradStop{
 			{StopColor: color.NRGBA{0xff, 0x80, 0x00, 0x80}, Offset: 0, Opacity: 1},
 			{StopColor: color.RGBA64{0x1234, 0x5678, 0x9abc, 0xffff}, Offset: 0.5, Opacity: 1},
@@ -750,7 +750,7 @@ func TestApplyOpacity(t *testing.T) {
 // half-transparent red to opaque blue is purple, three quarters opaque.
 func TestGradientBlendsTranslucentStops(t *testing.T) {
 	g := &Gradient{Points: [5]float64{0, 0, 1, 0, 0}, Matrix: Identity, Units: UserSpaceOnUse,
-		Bounds: struct{ X, Y, W, H float64 }{W: 1, H: 1},
+		Bounds: Rect{W: 1, H: 1},
 		Stops: []GradStop{
 			{StopColor: color.NRGBA{0xff, 0, 0, 0x80}, Offset: 0, Opacity: 1},
 			{StopColor: color.NRGBA{0, 0, 0xff, 0xff}, Offset: 1, Opacity: 1},

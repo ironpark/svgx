@@ -296,7 +296,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 				IsRadial: gflags&v3GradRadial != 0,
 				Spread:   spread,
 				Units:    units,
-				Bounds:   doc.viewBox,
+				Bounds:   rasterx.Rect(doc.viewBox),
 				Matrix:   rasterx.Identity,
 			}
 			nPts := 4

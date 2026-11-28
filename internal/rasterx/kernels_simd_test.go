@@ -528,17 +528,17 @@ func TestSIMDGradientOpaqueRowsBitExact(t *testing.T) {
 
 	grads := []*Gradient{
 		// Linear horizontal
-		{Points: [5]float64{0, 0, 1, 0, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 1, 0, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Linear vertical
-		{Points: [5]float64{0, 0, 0, 1, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 0, 1, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Linear diagonal
-		{Points: [5]float64{0, 0, 1, 1, 0}, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0, 0, 1, 1, 0}, Bounds: Rect{10, 10, 80, 80}},
 		// Radial centered
-		{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5}, IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5}, IsRadial: true, Bounds: Rect{10, 10, 80, 80}},
 		// Radial focal (off-center, exercises dd < epsilonF*t*t near focal point)
-		{Points: [5]float64{0.5, 0.5, 0.25, 0.3, 0.5}, IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0.5, 0.5, 0.25, 0.3, 0.5}, IsRadial: true, Bounds: Rect{10, 10, 80, 80}},
 		// Radial focal very close to boundary (high eccentricity)
-		{Points: [5]float64{0.5, 0.5, 0.99, 0.5, 0.5}, IsRadial: true, Bounds: struct{ X, Y, W, H float64 }{10, 10, 80, 80}},
+		{Points: [5]float64{0.5, 0.5, 0.99, 0.5, 0.5}, IsRadial: true, Bounds: Rect{10, 10, 80, 80}},
 	}
 
 	// Test every length 0..67 and 1024 on representative configs, plus exhaustive matrix/stop/spread grid.
@@ -670,7 +670,7 @@ func TestSIMDGradientOpaqueRowsBitExact(t *testing.T) {
 				IsRadial: kind != gradSpanLinear,
 				Spread:   spread,
 				Stops:    stopSets[1],
-				Bounds:   struct{ X, Y, W, H float64 }{0, 0, 100, 100},
+				Bounds:   Rect{0, 0, 100, 100},
 			}
 			var sp GradSpan
 			g.FillSpan(&sp, nil, 1.0, Identity)
@@ -901,21 +901,21 @@ func BenchmarkKernelsSIMDvsScalar(b *testing.B) {
 			Points: [5]float64{0, 0, 1, 0, 0},
 			Stops:  stops,
 			Matrix: Identity,
-			Bounds: struct{ X, Y, W, H float64 }{0, 0, float64(n), float64(n)},
+			Bounds: Rect{0, 0, float64(n), float64(n)},
 		}).FillSpan(&spLin, nil, 1, Identity)
 		(&Gradient{
 			Points:   [5]float64{0.5, 0.5, 0.5, 0.5, 0.5},
 			IsRadial: true,
 			Stops:    stops,
 			Matrix:   Identity,
-			Bounds:   struct{ X, Y, W, H float64 }{0, 0, float64(n), float64(n)},
+			Bounds:   Rect{0, 0, float64(n), float64(n)},
 		}).FillSpan(&spRad, nil, 1, Identity)
 		(&Gradient{
 			Points:   [5]float64{0.5, 0.5, 0.3, 0.3, 0.5},
 			IsRadial: true,
 			Stops:    stops,
 			Matrix:   Identity,
-			Bounds:   struct{ X, Y, W, H float64 }{0, 0, float64(n), float64(n)},
+			Bounds:   Rect{0, 0, float64(n), float64(n)},
 		}).FillSpan(&spFoc, nil, 1, Identity)
 
 		fy := float64(n)/2 + 0.5

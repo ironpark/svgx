@@ -26,10 +26,7 @@ type svgFunc func(c *parser, attrs []xml.Attr) error
 
 var (
 	svgF svgFunc = func(c *parser, attrs []xml.Attr) error {
-		c.doc.viewBox.X = 0
-		c.doc.viewBox.Y = 0
-		c.doc.viewBox.W = 0
-		c.doc.viewBox.H = 0
+		c.doc.viewBox = Rect{}
 		var width, height float64
 		var err error
 		for _, attr := range attrs {
@@ -64,7 +61,7 @@ var (
 		var err error
 		c.inGrad = true
 		c.grad = &rasterx.Gradient{Points: [5]float64{0, 0, 1, 0, 0},
-			IsRadial: false, Bounds: c.doc.viewBox, Matrix: rasterx.Identity}
+			IsRadial: false, Bounds: rasterx.Rect(c.doc.viewBox), Matrix: rasterx.Identity}
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "id":
@@ -91,7 +88,7 @@ var (
 	radialGradientF svgFunc = func(c *parser, attrs []xml.Attr) error {
 		c.inGrad = true
 		c.grad = &rasterx.Gradient{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5},
-			IsRadial: true, Bounds: c.doc.viewBox, Matrix: rasterx.Identity}
+			IsRadial: true, Bounds: rasterx.Rect(c.doc.viewBox), Matrix: rasterx.Identity}
 		var setFx, setFy bool
 		var err error
 		for _, attr := range attrs {

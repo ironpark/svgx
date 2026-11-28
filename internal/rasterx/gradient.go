@@ -35,6 +35,10 @@ type (
 		Offset    float64
 		Opacity   float64
 	}
+	// Rect is an axis-aligned rectangle in user space.
+	Rect struct {
+		X, Y, W, H float64
+	}
 	// Gradient holds a description of an SVG 2.0 gradient. Its Stops are
 	// in order of their offsets.
 	Gradient struct {
@@ -42,7 +46,7 @@ type (
 		Stops  []GradStop
 		// Bounds is the box, in the user space GetColorFunctionUS is
 		// given, an ObjectBoundingBox gradient is drawn in.
-		Bounds   struct{ X, Y, W, H float64 }
+		Bounds   Rect
 		Matrix   Matrix2D
 		Spread   SpreadMethod
 		Units    GradientUnits

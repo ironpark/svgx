@@ -36,7 +36,7 @@ const (
 type parsedMarker struct {
 	refX, refY  float64
 	w, h        float64
-	viewBox     [4]float64
+	viewBox     Rect
 	hasViewBox  bool
 	sx, sy      float64
 	strokeUnits bool
@@ -45,10 +45,10 @@ type parsedMarker struct {
 }
 
 func (pm *parsedMarker) recomputeScale() {
-	if pm.hasViewBox && pm.viewBox[2] > 0 && pm.viewBox[3] > 0 {
+	if pm.hasViewBox && pm.viewBox.W > 0 && pm.viewBox.H > 0 {
 		// Meet: the box's shape kept, its larger side filling the marker.
 		// refX and refY are already in the marker's viewBox coordinate system (SVG 1.1 §11.6.2).
-		s := min(pm.w/pm.viewBox[2], pm.h/pm.viewBox[3])
+		s := min(pm.w/pm.viewBox.W, pm.h/pm.viewBox.H)
 		pm.sx, pm.sy = s, s
 	} else {
 		pm.sx, pm.sy = 1.0, 1.0
@@ -91,7 +91,7 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 		refY:        refY,
 		w:           w,
 		h:           h,
-		viewBox:     box,
+		viewBox:     Rect{X: box[0], Y: box[1], W: box[2], H: box[3]},
 		hasViewBox:  boxN == 4,
 		strokeUnits: strokeUnits,
 	}
