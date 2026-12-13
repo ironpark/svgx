@@ -32,6 +32,8 @@ type evalOptions struct {
 	currentColor color.Color
 	overrides    Overrides
 	animate      bool
+	layer        *layerSelect // draw one layer of a Motion
+	probe        *motionProbe // record a Motion's groups
 }
 
 func makeEvalOptions(opts *DrawOptions) evalOptions {

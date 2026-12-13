@@ -203,6 +203,18 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		ev.depth--
 	}()
 
+	isOwner := false
+	if ls := ev.opts.layer; ls != nil {
+		skip, own, restore := ls.enter(ev, eid)
+		if skip {
+			return
+		}
+		isOwner = own
+		if restore != nil {
+			defer restore()
+		}
+	}
+
 	st := parent
 	sp := e.spec
 
@@ -364,6 +376,19 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 	}
 	if mNode != rasterx.Identity {
 		st.world = parent.world.Mult(mNode)
+	}
+	if isOwner {
+		// A Motion's layer: the group's transform and opacity are the
+		// layer's, and what is drawn is in its user space.
+		st.world = rasterx.Identity
+		elemOpacity = 1
+		parent.accOpacity = 1
+	}
+	if pr := ev.opts.probe; pr != nil && pr.movers[eid] && !ev.inClip && !ev.inMarker {
+		pr.at[eid] = MotionState{Transform: matrixFromRasterx(st.world), Opacity: max(0, min(elemOpacity, 1))}
+		st.world = rasterx.Identity
+		elemOpacity = 1
+		parent.accOpacity = 1
 	}
 
 	// Propagate this element's computed clip-path/mask IDs for explicit "inherit" on children.

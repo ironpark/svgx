@@ -569,3 +569,27 @@ func isDiscreteKeyframePair(k0, k1 keyframe, p PropID) bool {
 	}
 	return false
 }
+
+func settledImpl(a *AnimSet, e ElemID, mask PropMask, t float64) bool {
+	impl, ok := a.impl.(*animSetImpl)
+	if !ok {
+		return true
+	}
+	et := impl.byElem[e]
+	if et == nil {
+		return true
+	}
+	for _, byProp := range []map[PropID][]*animTrack{et.smil, et.css} {
+		for p, tracks := range byProp {
+			if !mask.Has(p) {
+				continue
+			}
+			for _, tr := range tracks {
+				if _, has, continuous := trackNextChange(tr, t); has || continuous {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}

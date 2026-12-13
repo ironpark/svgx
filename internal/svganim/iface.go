@@ -303,6 +303,16 @@ func (a *AnimSet) Eval(e ElemID, p PropID, t float64, base Value, ctx *EvalCtx) 
 	return evalImpl(a, e, p, t, base, ctx)
 }
 
+// Settled reports whether no animation of element e on a property in mask
+// changes it after document time t (seconds): each has ended, or is yet
+// to start and never will.
+func (a *AnimSet) Settled(e ElemID, mask PropMask, t float64) bool {
+	if a == nil || a.impl == nil {
+		return true
+	}
+	return settledImpl(a, e, mask, t)
+}
+
 // Timeline returns the document's summarized animation timeline.
 func (a *AnimSet) Timeline() Timeline {
 	if a == nil || a.impl == nil {
