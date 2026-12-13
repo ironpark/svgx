@@ -593,3 +593,17 @@ func settledImpl(a *AnimSet, e ElemID, mask PropMask, t float64) bool {
 	}
 	return true
 }
+
+func timelineOfImpl(a *AnimSet, in func(ElemID) bool) Timeline {
+	impl, ok := a.impl.(*animSetImpl)
+	if !ok {
+		return Timeline{}
+	}
+	var tracks []*animTrack
+	for _, tr := range impl.allTracks {
+		if in(tr.elem) {
+			tracks = append(tracks, tr)
+		}
+	}
+	return computeTimeline(tracks)
+}

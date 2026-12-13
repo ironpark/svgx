@@ -4,7 +4,6 @@
 package svgx
 
 import (
-	"errors"
 	"image"
 	"math"
 	"strings"
@@ -81,28 +80,59 @@ func TestMotionLayersComposeToTheDocument(t *testing.T) {
 	}
 }
 
-// An animation of anything but a transform or an opacity cannot be moved
-// by layers, unless it has ended by the time the layers start from.
-func TestMotionRefusesWhatOnlyFramesCanDraw(t *testing.T) {
-	running := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red">
-	  <animate attributeName="fill" values="red;blue" dur="1s" repeatCount="indefinite"/></rect></svg>`
-	if _, err := parseMotionDoc(t, running).Motion(0, nil); !errors.Is(err, ErrNotMovable) {
-		t.Fatalf("a fill animating forever: %v", err)
-	}
-	ended := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red">
-	  <animate attributeName="fill" values="red;blue" dur="1s" fill="freeze"/></rect>
-	  <g id="spin"><animateTransform attributeName="transform" type="rotate" values="0;360" dur="1s" repeatCount="indefinite"/><rect width="2" height="2"/></g></svg>`
-	d := parseMotionDoc(t, ended)
-	if _, err := d.Motion(0, nil); !errors.Is(err, ErrNotMovable) {
-		t.Fatalf("a fill still animating at the start: %v", err)
-	}
-	if _, err := d.Motion(2*time.Second, nil); err != nil {
-		t.Fatalf("a fill that has ended: %v", err)
-	}
-	clipped := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><clipPath id="c"><rect width="5" height="5"/></clipPath>
-	  <g clip-path="url(#c)"><g id="spin"><animateTransform attributeName="transform" type="rotate" values="0;360" dur="1s" repeatCount="indefinite"/><rect width="8" height="8"/></g></g></svg>`
-	if _, err := parseMotionDoc(t, clipped).Motion(0, nil); !errors.Is(err, ErrNotMovable) {
-		t.Fatalf("a group moving within a clip: %v", err)
+// What only frames can draw becomes a content layer of frames, in a group
+// of its own, and the layers still compose to the document.
+func TestMotionDrawsInFramesWhatOnlyFramesCan(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		from      time.Duration
+		frames    int
+	}{
+		{"fill", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="4" height="4" fill="red"/><rect x="3" y="3" width="6" height="6" fill="red">
+		  <animate attributeName="fill" values="red;blue" dur="1s" repeatCount="indefinite"/></rect><circle cx="7" cy="7" r="2" fill="green"/></svg>`, 0, 1},
+		{"fill_ended", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red">
+		  <animate attributeName="fill" values="red;blue" dur="1s" fill="freeze"/></rect>
+		  <g id="spin"><animateTransform attributeName="transform" type="rotate" values="0;360" dur="1s" repeatCount="indefinite"/><rect width="2" height="2"/></g></svg>`, 2 * time.Second, 0},
+		{"clipped_group", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><clipPath id="c"><rect width="5" height="5"/></clipPath>
+		  <g clip-path="url(#c)"><g id="spin" transform="translate(4 4)"><animateTransform attributeName="transform" type="rotate" additive="sum" values="0;360" dur="1s" repeatCount="indefinite"/><rect x="-3" y="-1" width="6" height="2"/></g></g></svg>`, 0, 1},
+		{"animated_clip", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><clipPath id="c"><rect width="2" height="10"><animate attributeName="width" values="2;9;2" dur="1s" repeatCount="indefinite"/></rect></clipPath>
+		  <rect width="10" height="10" fill="teal" clip-path="url(#c)"/></svg>`, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := parseMotionDoc(t, tc.src)
+			m, err := d.Motion(tc.from, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames := 0
+			for _, l := range m.Layers() {
+				if l.Frames {
+					frames++
+				}
+			}
+			if frames != tc.frames {
+				t.Fatalf("%d layers of frames in %+v, want %d", frames, m.Layers(), tc.frames)
+			}
+			first := image.NewRGBA(image.Rect(0, 0, 100, 100))
+			if err := d.Draw(first, scaleMatrix(10), &DrawOptions{Time: tc.from}); err != nil {
+				t.Fatal(err)
+			}
+			changes := false
+			for _, at := range []time.Duration{tc.from, tc.from + 250*time.Millisecond, tc.from + 600*time.Millisecond} {
+				opts := &DrawOptions{Time: at}
+				want := image.NewRGBA(image.Rect(0, 0, 100, 100))
+				if err := d.Draw(want, scaleMatrix(10), opts); err != nil {
+					t.Fatal(err)
+				}
+				if diff := maxDiff(composeMotion(t, m, scaleMatrix(10), opts, 100), want); diff > 3 {
+					t.Errorf("at %v the layers differ from the document by %d", at, diff)
+				}
+				changes = changes || maxDiff(first, want) > 0
+			}
+			if !changes {
+				t.Fatal("the document does not change: nothing is tested")
+			}
+		})
 	}
 }
 
@@ -123,7 +153,8 @@ func scaleMatrix(s float64) Matrix { return NewMatrix(s, 0, 0, s, 0, 0) }
 
 // composeMotion draws m's layers into a size by size image as a compositor
 // would: each content layer through the transforms of the groups it is in,
-// at their opacities.
+// at their opacities, drawn once, as it stands when m starts, unless it is
+// one of frames.
 func composeMotion(t *testing.T, m *Motion, base Matrix, opts *DrawOptions, size int) *image.RGBA {
 	t.Helper()
 	states, err := m.At(nil, opts)
@@ -146,7 +177,11 @@ func composeMotion(t *testing.T, m *Motion, base Matrix, opts *DrawOptions, size
 			mat = mulMatrix(mat, chain[k])
 		}
 		layer := image.NewRGBA(out.Bounds())
-		if err := m.Draw(layer, i, mat, opts); err != nil {
+		drawAt := &DrawOptions{Time: m.From()}
+		if l.Frames {
+			drawAt = opts
+		}
+		if err := m.Draw(layer, i, mat, drawAt); err != nil {
 			t.Fatal(err)
 		}
 		over(out, layer, alpha)

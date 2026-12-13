@@ -313,6 +313,15 @@ func (a *AnimSet) Settled(e ElemID, mask PropMask, t float64) bool {
 	return settledImpl(a, e, mask, t)
 }
 
+// TimelineOf returns the timeline of the animations of the elements in
+// reports true for, as Timeline does for all of them.
+func (a *AnimSet) TimelineOf(in func(ElemID) bool) Timeline {
+	if a == nil || a.impl == nil {
+		return Timeline{}
+	}
+	return timelineOfImpl(a, in)
+}
+
 // Timeline returns the document's summarized animation timeline.
 func (a *AnimSet) Timeline() Timeline {
 	if a == nil || a.impl == nil {

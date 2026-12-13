@@ -14,11 +14,13 @@ import (
 	"github.com/ironpark/svgx/internal/svganim"
 )
 
-// A Motion splits a document's picture into layers that move, turn, scale
-// and fade as wholes, for a compositor to move without drawing the
-// document again: an element whose transform or opacity is animated
-// becomes a group layer, and the picture around such elements becomes
-// content layers, each drawn once.
+// A Motion splits a document's picture into layers for a compositor to
+// show and move without the document being drawn again: an element whose
+// transform or opacity is animated becomes a group layer, which moves,
+// turns, scales and fades as a whole, and the picture around such
+// elements becomes content layers, each drawn once. What changes in other
+// ways, a fill, a path or a dash, becomes a content layer of frames, drawn
+// at each moment of its loop for the compositor to show in turn.
 //
 // The layers are in paint order, each after the group it is in. A content
 // layer draws what of its group, or of the document, lies between the
@@ -27,7 +29,8 @@ import (
 type Motion struct {
 	d        *Document
 	from     time.Duration
-	movers   []bool
+	movers   []bool           // by element: it is a group layer
+	flips    []bool           // by element: its group holds a content layer of frames
 	runAfter []int            // by group: the run of its owner's content that follows it
 	owner    []svganim.ElemID // per layer: the group it is, or the group or document (-1) its content is of
 	layers   []MotionLayer
@@ -44,6 +47,9 @@ type MotionLayer struct {
 	// Run, for a content layer, counts the group layers in its parent
 	// before it.
 	Run int
+	// Frames is set for a content layer that changes with time, which is
+	// drawn at each moment it is to be shown.
+	Frames bool
 }
 
 // MotionState is how a group layer stands at a moment: Transform maps its
@@ -53,11 +59,6 @@ type MotionState struct {
 	Transform Matrix
 	Opacity   float64
 }
-
-// ErrNotMovable is wrapped by the error Motion returns for a document whose
-// animations cannot all be carried by layers that only move, turn, scale
-// and fade.
-var ErrNotMovable = errors.New("svgx: animation not movable as layers")
 
 // motionProps are the properties a group layer carries.
 var motionProps = func() (m svganim.PropMask) {
@@ -71,52 +72,51 @@ var motionProps = func() (m svganim.PropMask) {
 const ovMotion = ovTranslate | ovRotate | ovScale | ovSkew | ovPivot | ovMatrix | ovOpacity
 
 // Motion returns d's picture split into layers, for document times from
-// on: every animation still running then must move, turn, scale or fade an
-// element as a whole, and the elements overrides move or fade become group
-// layers as well. The error wraps ErrNotMovable when an animation changes
-// anything else, such as a fill, a path or a dash, or moves an element in a
-// way its layer cannot carry: through a <use>, or within an ancestor that
-// is clipped, masked or translucent.
+// on. An element whose transform or opacity is animated after from, or
+// moved or faded by overrides, is a group layer. An element animated in
+// any other way is a group layer holding a content layer of frames, and
+// so is what a group cannot be carried out of: a <use> of something
+// animated, and a clipped, masked or translucent ancestor of a group. An
+// animation of what the document's tree does not draw itself, a gradient
+// or a clip path, makes the whole picture one content layer of frames.
 func (d *Document) Motion(from time.Duration, overrides Overrides) (*Motion, error) {
 	if d == nil || d.scene == nil {
-		return nil, fmt.Errorf("%w: no scene", ErrNotMovable)
+		return nil, errors.New("svgx: Motion of an empty document")
 	}
 	sc := d.scene
 	t := from.Seconds()
-	m := &Motion{d: d, from: from, movers: make([]bool, len(sc.elems)), runAfter: make([]int, len(sc.elems))}
+	n := len(sc.elems)
+	m := &Motion{d: d, from: from, movers: make([]bool, n), flips: make([]bool, n), runAfter: make([]int, n)}
+	changing := make([]bool, n)
+	whole := false
 	for i := range sc.elems {
 		eid := svganim.ElemID(i)
 		e := &sc.elems[i]
 		mask := sc.animSet.AnimatedProps(eid)
+		changing[i] = mask.Any() && !sc.animSet.Settled(eid, mask, t)
 		var other svganim.PropMask
 		for w := range mask {
 			other[w] = mask[w] &^ motionProps[w]
 		}
-		if other.Any() && !sc.animSet.Settled(eid, other, t) {
-			return nil, fmt.Errorf("%w: <%s id=%q> animates more than its transform and opacity", ErrNotMovable, e.tag, e.id)
-		}
+		flips := other.Any() && !sc.animSet.Settled(eid, other, t)
 		moves := mask.Any() && !sc.animSet.Settled(eid, motionProps, t)
 		if o, ok := overrides[e.id]; ok && e.id != "" && o.mask&ovMotion != 0 {
 			moves = true
 		}
-		if !moves {
-			continue
+		if (flips || moves) && !sc.rendersUnderRoot(eid) {
+			whole = true
 		}
-		if e.kind != kindRendered || !sc.rendersUnderRoot(eid) {
-			return nil, fmt.Errorf("%w: <%s id=%q> moves outside the rendered tree", ErrNotMovable, e.tag, e.id)
-		}
-		m.movers[i] = true
+		m.flips[i], m.movers[i] = flips, moves
 	}
-	if err := m.checkUses(); err != nil {
-		return nil, err
+	if whole {
+		clear(m.movers)
+		clear(m.flips)
+		m.layers = []MotionLayer{{Parent: -1, Frames: true}}
+		m.owner = []svganim.ElemID{-1}
+		return m, nil
 	}
-	for i, moves := range m.movers {
-		if moves {
-			if err := m.checkAncestors(svganim.ElemID(i)); err != nil {
-				return nil, err
-			}
-		}
-	}
+	m.flipUses(changing)
+	m.flipWhatHoldsGroups()
 	m.collect(-1, sc.roots)
 	return m, nil
 }
@@ -132,65 +132,76 @@ func (sc *scene) rendersUnderRoot(eid svganim.ElemID) bool {
 	return true
 }
 
-// checkUses refuses a <use> whose target holds a group: every instance
-// would have to move with it.
-func (m *Motion) checkUses() error {
+// flipUses makes frames of a <use> whose target changes: it draws the
+// target anew, where its groups would not move it.
+func (m *Motion) flipUses(changing []bool) {
 	sc := m.d.scene
 	for i := range sc.elems {
 		g := sc.elems[i].getGeom()
-		if g.kind != geomUse || g.bad || len(g.href) < 2 || g.href[0] != '#' {
+		if g.kind != geomUse || g.bad || len(g.href) < 2 || g.href[0] != '#' || !sc.rendersUnderRoot(svganim.ElemID(i)) {
 			continue
 		}
 		for _, target := range sc.byID[g.href[1:]] {
-			if m.holdsMover(target, 0) {
-				return fmt.Errorf("%w: <use> of %q, which moves", ErrNotMovable, g.href[1:])
+			if m.holds(changing, target, 0) {
+				m.flips[i] = true
 			}
 		}
 	}
-	return nil
 }
 
-func (m *Motion) holdsMover(eid svganim.ElemID, depth int) bool {
-	if depth > m.d.limits.depth {
-		return true
-	}
-	if m.movers[eid] {
+func (m *Motion) holds(set []bool, eid svganim.ElemID, depth int) bool {
+	if depth > m.d.limits.depth || set[eid] {
 		return true
 	}
 	for _, c := range m.d.scene.elems[eid].children {
-		if m.holdsMover(c, depth+1) {
+		if m.holds(set, c, depth+1) {
 			return true
 		}
 	}
 	return false
 }
 
-// checkAncestors refuses a group within an ancestor, up to the group
-// enclosing it, that is clipped or masked, or short of it translucent:
-// what the ancestor does to it would not move with it. (The enclosing
-// group's opacity is its layer's, which the layers in it take.)
-func (m *Motion) checkAncestors(eid svganim.ElemID) error {
+// flipWhatHoldsGroups makes frames of an ancestor of a layer, up to the
+// group enclosing it, that clips or masks it, or short of that group is
+// translucent around it: what the ancestor does would not move with the
+// layer. (The enclosing group's opacity is its layer's, which the layers
+// in it take.) A layer within frames is drawn in them, and is no layer of
+// its own.
+func (m *Motion) flipWhatHoldsGroups() {
 	sc := m.d.scene
-	for a := sc.elems[eid].parent; a >= 0; a = sc.elems[a].parent {
-		e := &sc.elems[a]
-		sp := e.spec
-		if sp == nil {
-			if m.movers[a] {
-				break
+	for changed := true; changed; {
+		changed = false
+		for i := range sc.elems {
+			if !m.movers[i] && !m.flips[i] {
+				continue
 			}
-			continue
-		}
-		if sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit) != 0 {
-			return fmt.Errorf("%w: <%s id=%q> clips or masks a group that moves", ErrNotMovable, e.tag, e.id)
-		}
-		if m.movers[a] {
-			break
-		}
-		if sp.bits&pbOpacity != 0 && sp.opacity < 1 {
-			return fmt.Errorf("%w: <%s id=%q> is translucent around a group that moves", ErrNotMovable, e.tag, e.id)
+			for a := sc.elems[i].parent; a >= 0; a = sc.elems[a].parent {
+				sp := sc.elems[a].spec
+				clips := sp != nil && sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit) != 0
+				translucent := sp != nil && sp.bits&pbOpacity != 0 && sp.opacity < 1 && !m.movers[a]
+				if (clips || translucent) && !m.flips[a] {
+					m.flips[a] = true
+					changed = true
+				}
+				if m.movers[a] || m.flips[a] {
+					break
+				}
+			}
 		}
 	}
-	return nil
+	for i := range sc.elems {
+		for a := sc.elems[i].parent; a >= 0; a = sc.elems[a].parent {
+			if m.flips[a] {
+				m.movers[i], m.flips[i] = false, false
+				break
+			}
+		}
+	}
+	for i, f := range m.flips {
+		if f {
+			m.movers[i] = true
+		}
+	}
 }
 
 // collect appends the layers of owner, a group or the document (-1), whose
@@ -213,7 +224,12 @@ func (m *Motion) collect(owner svganim.ElemID, kids []svganim.ElemID) {
 			if m.movers[id] {
 				m.layers = append(m.layers, MotionLayer{Group: Node{d: m.d, i: int32(id)}, Parent: parent})
 				m.owner = append(m.owner, id)
-				m.collect(id, e.children)
+				if m.flips[id] {
+					m.layers = append(m.layers, MotionLayer{Parent: len(m.layers) - 1, Frames: true})
+					m.owner = append(m.owner, id)
+				} else {
+					m.collect(id, e.children)
+				}
 				run++
 				m.runAfter[id] = run
 				m.addContent(owner, parent, run)
@@ -223,6 +239,32 @@ func (m *Motion) collect(owner svganim.ElemID, kids []svganim.ElemID) {
 		}
 	}
 	walk(kids)
+}
+
+// Timeline returns the timeline of what changes layer i: a group's own
+// animations, everything animated in a content layer of frames, and
+// nothing for one drawn once.
+func (m *Motion) Timeline(i int) Timeline {
+	if i < 0 || i >= len(m.layers) {
+		return Timeline{}
+	}
+	l, owner, sc := m.layers[i], m.owner[i], m.d.scene
+	switch {
+	case l.Group.Valid():
+		return Timeline(sc.animSet.TimelineOf(func(e svganim.ElemID) bool { return e == owner }))
+	case !l.Frames:
+		return Timeline{}
+	case owner < 0 || sc.elems[owner].getGeom().kind == geomUse:
+		return Timeline(sc.animSet.Timeline())
+	}
+	return Timeline(sc.animSet.TimelineOf(func(e svganim.ElemID) bool {
+		for a := e; a >= 0; a = sc.elems[a].parent {
+			if a == owner {
+				return true
+			}
+		}
+		return false
+	}))
 }
 
 func (m *Motion) addContent(owner svganim.ElemID, parent, run int) {
