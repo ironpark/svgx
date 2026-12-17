@@ -76,11 +76,14 @@ type frame struct {
 	clipScratch []svganim.ElemID
 	pathScratch rasterx.Path
 	dashScratch []float64
+	xfScratch   []svganim.TransformFn // transform lists an animation makes
 
-	// ev and probe live with the pooled frame so an evaluation does not
-	// allocate them; both are cleared once it is done.
+	// ev, probe and layer live with the pooled frame so an evaluation
+	// does not allocate them; each is cleared once it is done, layer
+	// keeping the storage of its sink.
 	ev    evaluator
 	probe motionProbe
+	layer layerSelect
 }
 
 func (f *frame) reset() {
@@ -96,6 +99,7 @@ func (f *frame) reset() {
 	f.clipScratch = f.clipScratch[:0]
 	f.pathScratch = f.pathScratch[:0]
 	f.dashScratch = f.dashScratch[:0]
+	f.xfScratch = f.xfScratch[:0]
 }
 
 type evalState struct {
@@ -212,13 +216,13 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 
 	isOwner := false
 	if ls := ev.opts.layer; ls != nil {
-		skip, own, restore := ls.enter(ev, eid)
+		skip, own, entered, saved := ls.enter(ev, eid)
 		if skip {
 			return
 		}
 		isOwner = own
-		if restore != nil {
-			defer restore()
+		if entered {
+			defer ls.leave(ev, saved)
 		}
 	}
 

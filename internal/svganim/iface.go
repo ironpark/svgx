@@ -216,6 +216,10 @@ type EvalCtx struct {
 	FillBox  func() Rect
 	Color    [4]float64 // straight sRGB RGBA in [0, 1]
 	FontSize float64
+	// Scratch, when set, holds the transform lists an evaluation makes,
+	// and the Xf of a Value it returns may share it: the Value is good
+	// until the caller lets another evaluation use the scratch.
+	Scratch *[]TransformFn
 }
 
 // Diag records a non-fatal diagnostic for an unsupported or malformed animation/CSS rule.

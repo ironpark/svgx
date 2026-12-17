@@ -258,9 +258,9 @@ func TestMotionAtConcurrently(t *testing.T) {
 	wg.Wait()
 }
 
-// Sampling into a buffer of the right size allocates no scratch of its
-// own: what allocations remain are the animations' interpolated values.
-func TestMotionAtAllocations(t *testing.T) {
+// Sampling into a buffer of the right size, and drawing or measuring a
+// content layer, allocate nothing once the pooled frames have grown.
+func TestMotionAllocations(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector drops pooled frames")
 	}
@@ -268,18 +268,30 @@ func TestMotionAtAllocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dst := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	var out []MotionState
 	var i int
-	sample := func() {
-		out, err = m.At(out, &DrawOptions{Time: time.Duration(i%120) * time.Second / 60})
-		if err != nil {
-			t.Fatal(err)
+	opts := new(DrawOptions)
+	for _, tc := range []struct {
+		name string
+		f    func(opts *DrawOptions) error
+	}{
+		{"At", func(opts *DrawOptions) (err error) { out, err = m.At(out, opts); return err }},
+		{"Draw", func(opts *DrawOptions) error { return m.Draw(dst, 2, Matrix{}, opts) }},
+		{"Draw/document", func(opts *DrawOptions) error { return m.Draw(dst, 0, Matrix{}, opts) }},
+		{"Bounds", func(opts *DrawOptions) error { m.Bounds(2, opts); return nil }},
+	} {
+		run := func() {
+			opts.Time = time.Duration(i%120) * time.Second / 60
+			if err := tc.f(opts); err != nil {
+				t.Fatal(err)
+			}
+			i++
 		}
-		i++
-	}
-	sample()
-	if allocs := testing.AllocsPerRun(200, sample); allocs > 2 {
-		t.Errorf("At into a reused buffer did %.1f allocs, want <= 2", allocs)
+		run()
+		if allocs := testing.AllocsPerRun(200, run); allocs > 0 {
+			t.Errorf("%s did %.1f allocs, want 0", tc.name, allocs)
+		}
 	}
 }
 
@@ -401,4 +413,31 @@ func BenchmarkMotionAtSampling(b *testing.B) {
 			}
 		})
 	}
+}
+
+func BenchmarkMotionDrawLayer(b *testing.B) {
+	m, err := parseMotionDoc(b, motionDoc).Motion(0, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	layer := 2 // the arm's content before its hand
+	b.Run("Draw", func(b *testing.B) {
+		var i int
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := m.Draw(dst, layer, Matrix{}, &DrawOptions{Time: time.Duration(i%120) * time.Second / 60}); err != nil {
+				b.Fatal(err)
+			}
+			i++
+		}
+	})
+	b.Run("Bounds", func(b *testing.B) {
+		var i int
+		b.ReportAllocs()
+		for b.Loop() {
+			m.Bounds(layer, &DrawOptions{Time: time.Duration(i%120) * time.Second / 60})
+			i++
+		}
+	})
 }

@@ -6,6 +6,7 @@ package svganim
 import (
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1661,7 +1662,7 @@ func interpolateTransforms(a, b Value, t float64, ctx *EvalCtx) Value {
 	}
 	if transformListsMatch(a.Xf, b.Xf) {
 		maxLen := max(len(b.Xf), len(a.Xf))
-		out := make([]TransformFn, maxLen)
+		out := ctx.makeXf(maxLen)
 		ref := evalRefBox(ctx)
 		for i := range maxLen {
 			var fa, fb TransformFn
@@ -1684,14 +1685,25 @@ func interpolateTransforms(a, b Value, t float64, ctx *EvalCtx) Value {
 	ma := toMatrixImpl(a, ctx)
 	mb := toMatrixImpl(b, ctx)
 	m := interpolateMatrices2D(ma, mb, t)
-	return Value{
-		Kind: ValTransformList,
-		Xf: []TransformFn{{
-			Op:   TfMatrix,
-			Args: [6]float64{m.A, m.B, m.C, m.D, m.E, m.F},
-			N:    6,
-		}},
+	out := ctx.makeXf(1)
+	out[0] = TransformFn{Op: TfMatrix, Args: [6]float64{m.A, m.B, m.C, m.D, m.E, m.F}, N: 6}
+	return Value{Kind: ValTransformList, Xf: out}
+}
+
+// makeXf returns a transform list of n zero functions, from ctx's scratch
+// when it has one. A list it returned before is left as it was: the
+// scratch grows past it, or into new storage.
+func (ctx *EvalCtx) makeXf(n int) []TransformFn {
+	if ctx == nil || ctx.Scratch == nil {
+		return make([]TransformFn, n)
 	}
+	s := *ctx.Scratch
+	start := len(s)
+	s = slices.Grow(s, n)[:start+n]
+	*ctx.Scratch = s
+	out := s[start : start+n : start+n]
+	clear(out)
+	return out
 }
 
 func interpolateTransformFn(a, b TransformFn, t float64, ref Rect, ctx *EvalCtx) TransformFn {
@@ -1968,7 +1980,7 @@ func addValues(base, delta Value, p PropID, ctx *EvalCtx) Value {
 		return delta
 
 	case base.Kind == ValTransformList && delta.Kind == ValTransformList:
-		out := make([]TransformFn, 0, len(base.Xf)+len(delta.Xf))
+		out := ctx.makeXf(len(base.Xf) + len(delta.Xf))[:0]
 		out = append(out, base.Xf...)
 		out = append(out, delta.Xf...)
 		return Value{Kind: ValTransformList, Xf: out}
@@ -2057,7 +2069,7 @@ func accumulateValue(cur, last Value, iter int, p PropID, ctx *EvalCtx) Value {
 				}
 			}
 			if sameOps {
-				out := make([]TransformFn, len(cur.Xf))
+				out := ctx.makeXf(len(cur.Xf))
 				ref := evalRefBox(ctx)
 				for i := range cur.Xf {
 					out[i] = accumulateTransformFn(cur.Xf[i], last.Xf[i], k, ref, ctx)
@@ -2073,11 +2085,11 @@ func accumulateValue(cur, last Value, iter int, p PropID, ctx *EvalCtx) Value {
 }
 
 // addByTransformValue adds parameter deltas within matching transform ops (for SMIL from+by / by on animateTransform).
-func addByTransformValue(fromVal, byVal Value) Value {
+func addByTransformValue(fromVal, byVal Value, ctx *EvalCtx) Value {
 	if fromVal.Kind != ValTransformList || byVal.Kind != ValTransformList || len(fromVal.Xf) != len(byVal.Xf) {
 		return byVal
 	}
-	out := make([]TransformFn, len(fromVal.Xf))
+	out := ctx.makeXf(len(fromVal.Xf))
 	for i := range fromVal.Xf {
 		if fromVal.Xf[i].Op == byVal.Xf[i].Op {
 			out[i] = accumulateTransformFn(fromVal.Xf[i], byVal.Xf[i], 1, Rect{}, nil)

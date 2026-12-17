@@ -181,7 +181,7 @@ func evalTrackValue(tr *animTrack, st sampleState, base Value, ctx *EvalCtx) Val
 		fromVal := tr.kf[0].v
 		var toVal Value
 		if fromVal.Kind == ValTransformList && tr.kf[1].v.Kind == ValTransformList {
-			toVal = addByTransformValue(fromVal, tr.kf[1].v)
+			toVal = addByTransformValue(fromVal, tr.kf[1].v, ctx)
 		} else {
 			toVal = addValues(fromVal, tr.kf[1].v, tr.prop, ctx)
 		}

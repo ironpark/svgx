@@ -225,21 +225,25 @@ func (ev *evaluator) applyAnimations(
 			base = e.spec.extra.xformVal
 		} else if *localM != rasterx.Identity {
 			m := *localM
-			base = svganim.Value{
-				Kind: svganim.ValTransformList,
-				Xf: []svganim.TransformFn{{
-					Op:   svganim.TfMatrix,
-					Args: [6]float64{m.A, m.B, m.C, m.D, m.E, m.F},
-					N:    6,
-				}},
-			}
+			xf := append(ev.fr.xfScratch[:0], svganim.TransformFn{
+				Op:   svganim.TfMatrix,
+				Args: [6]float64{m.A, m.B, m.C, m.D, m.E, m.F},
+				N:    6,
+			})
+			ev.fr.xfScratch = xf
+			base = svganim.Value{Kind: svganim.ValTransformList, Xf: xf[:1:1]}
 		} else {
 			base = svganim.Value{Kind: svganim.ValTransformList}
 		}
+		// The lists the evaluation makes go to the frame's scratch, which
+		// is free again once the result is a matrix.
+		ctx.Scratch = &ev.fr.xfScratch
 		if v, ok := a.Eval(eid, svganim.PropTransform, t, base, &ctx); ok && v.Kind == svganim.ValTransformList {
 			*localM = v.ToMatrix(&ctx)
 			*xformAnimated = true
 		}
+		ctx.Scratch = nil
+		ev.fr.xfScratch = ev.fr.xfScratch[:0]
 	}
 
 	// Marker references (marker-start, marker-mid, marker-end; `marker` shorthand

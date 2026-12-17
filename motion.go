@@ -336,12 +336,13 @@ func (m *Motion) Draw(dst draw.Image, i int, mat Matrix, opts *DrawOptions) erro
 	p.dasher.SetBounds(b.Dx(), b.Dy())
 	p.evalOpts = makeEvalOptions(opts)
 	p.evalOpts.animate = true
-	p.evalOpts.layer = m.selectLayer(i)
 	fr := framePool.Get().(*frame)
+	p.evalOpts.layer = m.selectLayer(fr, i)
 	err := m.d.scene.evaluate(fr, &p.evalOpts)
 	if err == nil {
 		renderFrame(p, fr, 1, mat.toRasterx(), nil)
 	}
+	fr.releaseLayer()
 	fr.reset()
 	framePool.Put(fr)
 	p.release()
@@ -364,9 +365,10 @@ func (m *Motion) Bounds(i int, opts *DrawOptions) (Rect, bool) {
 	}
 	eo := makeEvalOptions(opts)
 	eo.animate = true
-	eo.layer = m.selectLayer(i)
 	fr := framePool.Get().(*frame)
+	eo.layer = m.selectLayer(fr, i)
 	defer func() {
+		fr.releaseLayer()
 		fr.reset()
 		framePool.Put(fr)
 	}()
@@ -394,18 +396,23 @@ func (m *Motion) Bounds(i int, opts *DrawOptions) (Rect, bool) {
 	return Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
 }
 
-func (m *Motion) selectLayer(i int) *layerSelect {
+// selectLayer readies fr's layerSelect to draw content layer i, keeping
+// the sink it has grown before; releaseLayer lets it go.
+func (m *Motion) selectLayer(fr *frame, i int) *layerSelect {
 	owner := m.owner[i]
-	ls := &layerSelect{movers: m.movers, runAfter: m.runAfter, owner: owner, run: m.layers[i].Run}
-	if owner >= 0 {
-		ls.onPath = make(map[svganim.ElemID]bool)
-		for a := owner; a >= 0; a = m.d.scene.elems[a].parent {
-			ls.onPath[a] = true
-		}
-	} else {
+	ls := &fr.layer
+	*ls = layerSelect{movers: m.movers, runAfter: m.runAfter, owner: owner, run: m.layers[i].Run, sink: ls.sink[:0]}
+	if owner < 0 {
 		ls.inside = 1
 	}
 	return ls
+}
+
+// releaseLayer clears fr's layerSelect of what it drew, keeping the
+// storage of its sink.
+func (fr *frame) releaseLayer() {
+	clear(fr.layer.sink)
+	fr.layer = layerSelect{sink: fr.layer.sink[:0]}
 }
 
 // layerSelect has an evaluation emit only what one content layer draws:
@@ -416,11 +423,20 @@ type layerSelect struct {
 	runAfter []int // by group: the run of its owner's content that follows it
 	owner    svganim.ElemID
 	run      int
-	onPath   map[svganim.ElemID]bool // the owner and its ancestors
 
-	inside int // how deep in the owner's subtree the evaluation is
-	cur    int // groups passed in the owner's subtree
-	sink   []drawItem
+	inside int        // how deep in the owner's subtree the evaluation is
+	cur    int        // groups passed in the owner's subtree
+	sink   []drawItem // what the evaluation draws outside the layer
+}
+
+// onPath reports whether eid is an ancestor of the owner.
+func (ls *layerSelect) onPath(sc *scene, eid svganim.ElemID) bool {
+	for a := sc.elems[ls.owner].parent; a >= 0; a = sc.elems[a].parent {
+		if a == eid {
+			return true
+		}
+	}
+	return false
 }
 
 // motionProbe has an evaluation record each group's transform, relative
@@ -432,27 +448,26 @@ type motionProbe struct {
 }
 
 // enter decides, for element eid about to be evaluated, whether it is
-// skipped, and where its items go; leave undoes what enter did.
-func (ls *layerSelect) enter(ev *evaluator, eid svganim.ElemID) (skip, isOwner bool, restore func()) {
+// skipped, and where its items go; when it reports entered, leave, given
+// the items' destination before, undoes what enter did.
+func (ls *layerSelect) enter(ev *evaluator, eid svganim.ElemID) (skip, isOwner, entered bool, saved *[]drawItem) {
 	if ev.inClip || ev.inMarker {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if ls.inside == 0 {
 		switch {
 		case eid == ls.owner:
 			isOwner = true
-		case ls.onPath[eid]:
+		case ls.onPath(ev.sc, eid):
 		default:
-			return true, false, nil
+			return true, false, false, nil
 		}
 	} else if ls.movers[eid] {
 		ls.cur = ls.runAfter[eid]
-		return true, false, nil
+		return true, false, false, nil
 	}
-	saved := ev.destItems
-	if isOwner {
-		ls.inside++
-	} else if ls.inside > 0 {
+	saved = ev.destItems
+	if isOwner || ls.inside > 0 {
 		ls.inside++
 	}
 	if ls.inside == 0 || ls.cur != ls.run {
@@ -460,11 +475,13 @@ func (ls *layerSelect) enter(ev *evaluator, eid svganim.ElemID) (skip, isOwner b
 	} else {
 		ev.destItems = &ev.fr.items
 	}
-	return false, isOwner, func() {
-		ev.destItems = saved
-		if ls.inside > 0 {
-			ls.inside--
-		}
+	return false, isOwner, true, saved
+}
+
+func (ls *layerSelect) leave(ev *evaluator, saved *[]drawItem) {
+	ev.destItems = saved
+	if ls.inside > 0 {
+		ls.inside--
 	}
 }
 

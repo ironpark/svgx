@@ -427,7 +427,7 @@ func parseSMILTrack(r rawSMILElem, sv SceneView) (*animTrack, []Diag) {
 		vZero := zeroValueFor(vBy)
 		vEnd := vBy
 		if vBy.Kind == ValTransformList {
-			vEnd = addByTransformValue(vZero, vBy)
+			vEnd = addByTransformValue(vZero, vBy, nil)
 		}
 		vals = []Value{vZero, vEnd}
 	} else if hasTo {
