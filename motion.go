@@ -32,6 +32,7 @@ type Motion struct {
 	movers   []bool           // by element: it is a group layer
 	flips    []bool           // by element: its group holds a content layer of frames
 	runAfter []int            // by group: the run of its owner's content that follows it
+	layerOf  []int32          // by element: the index of its group layer, or -1
 	owner    []svganim.ElemID // per layer: the group it is, or the group or document (-1) its content is of
 	layers   []MotionLayer
 }
@@ -118,6 +119,15 @@ func (d *Document) Motion(from time.Duration, overrides Overrides) (*Motion, err
 	m.flipUses(changing)
 	m.flipWhatHoldsGroups()
 	m.collect(-1, sc.roots)
+	m.layerOf = make([]int32, n)
+	for i := range m.layerOf {
+		m.layerOf[i] = -1
+	}
+	for i, l := range m.layers {
+		if l.Group.Valid() {
+			m.layerOf[l.Group.i] = int32(i)
+		}
+	}
 	return m, nil
 }
 
@@ -284,28 +294,27 @@ func (m *Motion) Layers() []MotionLayer { return m.layers }
 // at full opacity. opts.Static is ignored.
 func (m *Motion) At(out []MotionState, opts *DrawOptions) ([]MotionState, error) {
 	out = append(out[:0], make([]MotionState, len(m.layers))...)
-	for i := range out {
-		out[i].Opacity = 1
+	for i, l := range m.layers {
+		if !l.Group.Valid() {
+			out[i].Opacity = 1
+		}
+		// A group keeps opacity 0, as not drawn at this time, unless the
+		// evaluation reaches it and records how it stands.
 	}
 	eo := makeEvalOptions(opts)
 	eo.animate = true
-	probe := motionProbe{movers: m.movers, at: make(map[svganim.ElemID]MotionState, len(m.layers))}
-	eo.probe = &probe
 	fr := framePool.Get().(*frame)
+	fr.probe = motionProbe{movers: m.movers, layerOf: m.layerOf, out: out}
+	eo.probe = &fr.probe
 	err := m.d.scene.evaluate(fr, &eo)
+	fr.probe = motionProbe{}
 	fr.reset()
 	framePool.Put(fr)
 	if err != nil {
-		return out, wrapErr(err)
-	}
-	for i, l := range m.layers {
-		if l.Group.Valid() {
-			if s, ok := probe.at[svganim.ElemID(l.Group.i)]; ok {
-				out[i] = s
-			} else {
-				out[i].Opacity = 0 // not drawn at this time
-			}
+		for i := range out {
+			out[i] = MotionState{Opacity: 1}
 		}
+		return out, wrapErr(err)
 	}
 	return out, nil
 }
@@ -415,10 +424,11 @@ type layerSelect struct {
 }
 
 // motionProbe has an evaluation record each group's transform, relative
-// to the group enclosing it, and opacity.
+// to the group enclosing it, and opacity, into out at the group's layer.
 type motionProbe struct {
-	movers []bool
-	at     map[svganim.ElemID]MotionState
+	movers  []bool
+	layerOf []int32 // by element: the index of its group layer in out, or -1
+	out     []MotionState
 }
 
 // enter decides, for element eid about to be evaluated, whether it is

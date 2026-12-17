@@ -6,7 +6,9 @@ package svgx
 import (
 	"image"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -149,6 +151,138 @@ func TestMotionMakesAGroupOfWhatOverridesMove(t *testing.T) {
 	}
 }
 
+// blinkDoc has a group that turns, and that the document stops drawing for
+// a second of its loop: At must then report it as not drawn, though the
+// buffer it is given holds how it stood a moment before.
+const blinkDoc = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <g id="spin" transform="translate(5 5)">
+    <animateTransform attributeName="transform" type="rotate" additive="sum" values="0;360" dur="2s" repeatCount="indefinite"/>
+    <set attributeName="display" to="none" begin="1s" dur="1s" repeatCount="indefinite"/>
+    <rect x="-1" y="-4" width="2" height="4"/>
+  </g>
+</svg>`
+
+// Sampling into the buffer of the sample before gives what sampling afresh
+// does, at every moment, in whatever order, and the results of separate
+// samples are each their own.
+func TestMotionAtReusesNoStaleState(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{{"arm", motionDoc}, {"blink", blinkDoc}} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := parseMotionDoc(t, tc.src).Motion(0, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			times := []time.Duration{0, 1500 * time.Millisecond, 250 * time.Millisecond, 1999 * time.Millisecond, 777 * time.Millisecond, 1250 * time.Millisecond, 0}
+			var reused []MotionState
+			var kept [][]MotionState
+			for _, at := range times {
+				opts := &DrawOptions{Time: at}
+				fresh, err := m.At(nil, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reused, err = m.At(reused, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(reused) != len(m.Layers()) || !slices.Equal(reused, fresh) {
+					t.Fatalf("at %v into the buffer before: %+v, afresh: %+v", at, reused, fresh)
+				}
+				kept = append(kept, fresh)
+			}
+			for k, at := range times {
+				want, err := m.At(make([]MotionState, 1, 64), &DrawOptions{Time: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(kept[k], want) {
+					t.Fatalf("the sample at %v changed after later samples: %+v, want %+v", at, kept[k], want)
+				}
+			}
+		})
+	}
+	m, err := parseMotionDoc(t, blinkDoc).Motion(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := slices.IndexFunc(m.Layers(), func(l MotionLayer) bool { return l.Group.ID() == "spin" })
+	if g < 0 {
+		t.Fatalf("no group layer for spin in %+v", m.Layers())
+	}
+	out, _ := m.At(nil, &DrawOptions{Time: 500 * time.Millisecond})
+	if out[g].Opacity != 1 || out[g].Transform == (Matrix{}) {
+		t.Fatalf("at 0.5s spin stands %+v, want it drawn and turned", out[g])
+	}
+	out, _ = m.At(out, &DrawOptions{Time: 1500 * time.Millisecond})
+	if out[g] != (MotionState{}) {
+		t.Fatalf("at 1.5s, while not drawn, spin stands %+v, want opacity 0", out[g])
+	}
+	for i, l := range m.Layers() {
+		if !l.Group.Valid() && out[i] != (MotionState{Opacity: 1}) {
+			t.Fatalf("content layer %d stands %+v", i, out[i])
+		}
+	}
+}
+
+// One Motion samples from many goroutines at once as it does from one.
+func TestMotionAtConcurrently(t *testing.T) {
+	m, err := parseMotionDoc(t, motionDoc).Motion(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 48
+	want := make([][]MotionState, n)
+	for k := range want {
+		if want[k], err = m.At(nil, &DrawOptions{Time: time.Duration(k) * 41 * time.Millisecond}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			var out []MotionState
+			for r := range 20 {
+				k := (w*7 + r*5) % n
+				var err error
+				if out, err = m.At(out, &DrawOptions{Time: time.Duration(k) * 41 * time.Millisecond}); err != nil {
+					t.Error(err)
+					return
+				}
+				if !slices.Equal(out, want[k]) {
+					t.Errorf("sample %d at once %+v, want %+v", k, out, want[k])
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// Sampling into a buffer of the right size allocates no scratch of its
+// own: what allocations remain are the animations' interpolated values.
+func TestMotionAtAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector drops pooled frames")
+	}
+	m, err := parseMotionDoc(t, motionDoc).Motion(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []MotionState
+	var i int
+	sample := func() {
+		out, err = m.At(out, &DrawOptions{Time: time.Duration(i%120) * time.Second / 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i++
+	}
+	sample()
+	if allocs := testing.AllocsPerRun(200, sample); allocs > 2 {
+		t.Errorf("At into a reused buffer did %.1f allocs, want <= 2", allocs)
+	}
+}
+
 func scaleMatrix(s float64) Matrix { return NewMatrix(s, 0, 0, s, 0, 0) }
 
 // composeMotion draws m's layers into a size by size image as a compositor
@@ -243,4 +377,28 @@ func FuzzMotionLayersComposeToTheDocument(f *testing.F) {
 			t.Errorf("at %v, scale %g, offset %g,%g the layers differ from the document by %d", at, scale, dx, dy, diff)
 		}
 	})
+}
+
+func BenchmarkMotionAtSampling(b *testing.B) {
+	for _, reuse := range []bool{false, true} {
+		b.Run(map[bool]string{true: "Reuse", false: "Nil"}[reuse], func(b *testing.B) {
+			m, err := parseMotionDoc(b, motionDoc).Motion(0, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			var out []MotionState
+			var i int
+			b.ReportAllocs()
+			for b.Loop() {
+				if !reuse {
+					out = nil
+				}
+				out, err = m.At(out, &DrawOptions{Time: time.Duration(i%120) * time.Second / 60})
+				if err != nil {
+					b.Fatal(err)
+				}
+				i++
+			}
+		})
+	}
 }

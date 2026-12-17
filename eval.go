@@ -76,6 +76,11 @@ type frame struct {
 	clipScratch []svganim.ElemID
 	pathScratch rasterx.Path
 	dashScratch []float64
+
+	// ev and probe live with the pooled frame so an evaluation does not
+	// allocate them; both are cleared once it is done.
+	ev    evaluator
+	probe motionProbe
 }
 
 func (f *frame) reset() {
@@ -125,7 +130,7 @@ func defaultEvalState(world rasterx.Matrix2D, rootColor color.Color, scope int32
 
 type evaluator struct {
 	sc          *scene
-	opts        *evalOptions
+	opts        evalOptions
 	fr          *frame
 	destItems   *[]drawItem
 	ancStack    []svganim.ElemID
@@ -140,34 +145,36 @@ type evaluator struct {
 
 func (sc *scene) evaluate(fr *frame, opts *evalOptions) error {
 	fr.reset()
-	if opts == nil {
-		opts = &evalOptions{}
-	}
-	rootColor := opts.currentColor
-	if rootColor == nil {
-		rootColor = color.NRGBA{0, 0, 0, 0xff}
-	}
-	ev := evaluator{
+	ev := &fr.ev
+	*ev = evaluator{
 		sc:        sc,
-		opts:      opts,
 		fr:        fr,
 		destItems: &fr.items,
 		ancStack:  fr.ancScratch[:0],
 		clipStack: fr.clipScratch[:0],
 	}
+	if opts != nil {
+		ev.opts = *opts
+	}
+	rootColor := ev.opts.currentColor
+	if rootColor == nil {
+		rootColor = color.NRGBA{0, 0, 0, 0xff}
+	}
 	rootState := defaultEvalState(rasterx.Identity, rootColor, -1)
 	for _, rid := range sc.roots {
 		ev.evalElem(rid, rootState, false)
 		if ev.err != nil {
-			fr.ancScratch = ev.ancStack[:0]
-			fr.clipScratch = ev.clipStack[:0]
-			fr.reset()
-			return ev.err
+			break
 		}
 	}
+	err := ev.err
 	fr.ancScratch = ev.ancStack[:0]
 	fr.clipScratch = ev.clipStack[:0]
-	return nil
+	*ev = evaluator{} // hold no scene, options or error in the pool
+	if err != nil {
+		fr.reset()
+	}
+	return err
 }
 
 func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender bool) {
@@ -385,7 +392,9 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		parent.accOpacity = 1
 	}
 	if pr := ev.opts.probe; pr != nil && pr.movers[eid] && !ev.inClip && !ev.inMarker {
-		pr.at[eid] = MotionState{Transform: matrixFromRasterx(st.world), Opacity: max(0, min(elemOpacity, 1))}
+		if l := pr.layerOf[eid]; l >= 0 {
+			pr.out[l] = MotionState{Transform: matrixFromRasterx(st.world), Opacity: max(0, min(elemOpacity, 1))}
+		}
 		st.world = rasterx.Identity
 		elemOpacity = 1
 		parent.accOpacity = 1
