@@ -25,12 +25,17 @@ type DrawOptions struct {
 	// Overrides maps element IDs to programmatic property overrides.
 	// Must not be mutated concurrently during Draw.
 	Overrides Overrides
+	// Vars overrides CSS custom properties (--name) at draw time without
+	// mutating or re-parsing the Document. Must not be mutated concurrently
+	// during Draw.
+	Vars map[string]string
 }
 
 type evalOptions struct {
 	timeSec      float64
 	currentColor color.Color
 	overrides    Overrides
+	vars         map[string]string
 	animate      bool
 	layer        *layerSelect // draw one layer of a Motion
 	probe        *motionProbe // record a Motion's groups
@@ -44,6 +49,7 @@ func makeEvalOptions(opts *DrawOptions) evalOptions {
 		timeSec:      opts.Time.Seconds(),
 		currentColor: opts.CurrentColor,
 		overrides:    opts.Overrides,
+		vars:         opts.Vars,
 		animate:      !opts.Static,
 	}
 }

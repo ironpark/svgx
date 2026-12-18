@@ -129,6 +129,7 @@ const (
 	ovDash
 	ovDashOffset
 	ovTrim
+	ovText
 )
 
 // NodeOverride describes programmatic overrides for an SVG element (and all its <use> instances).
@@ -156,6 +157,7 @@ type NodeOverride struct {
 	trimStart     float64
 	trimEnd       float64
 	trimOffset    float64
+	text          string
 }
 
 // IsZero reports whether no override properties are set.
@@ -299,6 +301,13 @@ func (o NodeOverride) Trim(start, end, offset float64) NodeOverride {
 	return o
 }
 
+// Text overrides the rendered text content of a <text> element.
+func (o NodeOverride) Text(s string) NodeOverride {
+	o.mask |= ovText
+	o.text = s
+	return o
+}
+
 // Equal reports whether o and p are identical overrides.
 func (o NodeOverride) Equal(p NodeOverride) bool {
 	if o.mask != p.mask {
@@ -365,6 +374,9 @@ func (o NodeOverride) Equal(p NodeOverride) bool {
 		return false
 	}
 	if o.mask&ovTrim != 0 && (!floatEq(o.trimStart, p.trimStart) || !floatEq(o.trimEnd, p.trimEnd) || !floatEq(o.trimOffset, p.trimOffset)) {
+		return false
+	}
+	if o.mask&ovText != 0 && o.text != p.text {
 		return false
 	}
 	return true

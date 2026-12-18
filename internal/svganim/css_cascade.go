@@ -4,8 +4,8 @@
 package svganim
 
 import (
+	"cmp"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -236,7 +236,23 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 		decl      Decl
 	}
 
-	var matched []matchedDecl
+	if len(hits) == 1 {
+		decls := ss.rules[hits[0].ruleIdx].decls
+		// Single rule matched with no !important reordering needed: return a direct slice copy.
+		hasImp := false
+		for _, d := range decls {
+			if d.Important {
+				hasImp = true
+				break
+			}
+		}
+		if !hasImp {
+			return decls
+		}
+	}
+
+	var matchedBuf [16]matchedDecl
+	matched := matchedBuf[:0]
 	for _, h := range hits {
 		rule := &ss.rules[h.ruleIdx]
 		for di, d := range rule.decls {
@@ -250,18 +266,23 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 	}
 
 	// Sort: normal rules before !important, then specificity asc, ruleOrder asc, declOrder asc.
-	sort.Slice(matched, func(i, j int) bool {
-		a, b := matched[i], matched[j]
+	slices.SortFunc(matched, func(a, b matchedDecl) int {
 		if a.decl.Important != b.decl.Important {
-			return !a.decl.Important
+			if !a.decl.Important {
+				return -1
+			}
+			return 1
 		}
 		if a.spec != b.spec {
-			return a.spec.less(b.spec)
+			if a.spec.less(b.spec) {
+				return -1
+			}
+			return 1
 		}
-		if a.ruleOrder != b.ruleOrder {
-			return a.ruleOrder < b.ruleOrder
+		if c := cmp.Compare(a.ruleOrder, b.ruleOrder); c != 0 {
+			return c
 		}
-		return a.declOrder < b.declOrder
+		return cmp.Compare(a.declOrder, b.declOrder)
 	})
 
 	out := make([]Decl, len(matched))

@@ -196,18 +196,19 @@ type OriginAxis struct {
 
 // Value is a tagged union for SVG/CSS property values.
 type Value struct {
-	Kind    ValueKind
-	Num     float64
-	Unit    UnitKind
-	Color   [4]float64 // straight sRGB RGBA in [0, 1]
-	Paint   PaintKind
-	URL     string
-	Keyword string
-	List    []float64
-	Xf      []TransformFn
-	Origin  [2]OriginAxis
-	Rect    Rect
-	Raw     string
+	Kind      ValueKind
+	Num       float64
+	Unit      UnitKind
+	Color     [4]float64 // straight sRGB RGBA in [0, 1]
+	Paint     PaintKind
+	URL       string
+	Keyword   string
+	List      []float64
+	ListUnits []UnitKind // optional per-entry units for ValNumberList (nil means all UnitNone/UnitPx)
+	Xf        []TransformFn
+	Origin    [2]OriginAxis
+	Rect      Rect
+	Raw       string
 }
 
 // EvalCtx provides viewport, fill-box, and color context during value evaluation.
@@ -287,6 +288,13 @@ func (s *Stylesheet) HasCustomProps() bool {
 // a variable is undefined without a fallback or forms a cycle.
 func (s *Stylesheet) ResolveVar(e ElemID, val string) (string, bool) {
 	return resolveVarImpl(s, e, val)
+}
+
+// ResolveVarWithOverrides behaves like ResolveVar with overrides taking
+// precedence over the document's declared custom properties. If scratch is
+// non-nil, it is cleared and reused to avoid per-call map allocations.
+func (s *Stylesheet) ResolveVarWithOverrides(e ElemID, val string, overrides, scratch map[string]string) (string, bool) {
+	return resolveVarWithOverridesImpl(s, e, val, overrides, scratch)
 }
 
 // AnimSet holds compiled immutable SMIL and CSS animations for a Document.

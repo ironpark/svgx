@@ -32,6 +32,8 @@ type parsedPattern struct {
 	hasTransform    bool
 	viewBox         svganim.Rect
 	hasViewBox      bool
+	aspect          preserveAspectRatio
+	hasAspect       bool
 	href            string
 }
 
@@ -104,6 +106,10 @@ func parsePatternAttrs(attrs []xml.Attr) parsedPattern {
 			if err := pp.readPoints(a.Value); err == nil && len(pp.points) == 4 && pp.points[2] > 0 && pp.points[3] > 0 {
 				p.viewBox = svganim.Rect{X: pp.points[0], Y: pp.points[1], W: pp.points[2], H: pp.points[3]}
 				p.hasViewBox = true
+			}
+		case "preserveAspectRatio":
+			if par, ok := parsePreserveAspectRatio(a.Value); ok {
+				p.aspect, p.hasAspect = par, true
 			}
 		case "href":
 			if a.Name.Space == "" {
@@ -178,6 +184,9 @@ func (sc *scene) resolvePatternSpec(eid svganim.ElemID) (parsedPattern, []svgani
 		}
 		if !spec.hasViewBox && base.hasViewBox {
 			spec.viewBox, spec.hasViewBox = base.viewBox, true
+		}
+		if !spec.hasAspect && base.hasAspect {
+			spec.aspect, spec.hasAspect = base.aspect, true
 		}
 		if len(children) == 0 && len(sc.elems[baseID].children) > 0 {
 			children = sc.elems[baseID].children
@@ -275,7 +284,7 @@ func (ev *evaluator) pushPattern(patElem svganim.ElemID, targetBBox svganim.Rect
 
 	contentM := rasterx.Identity
 	if spec.hasViewBox && spec.viewBox.W > 0 && spec.viewBox.H > 0 {
-		contentM = rasterx.Identity.Scale(w/spec.viewBox.W, h/spec.viewBox.H).Translate(-spec.viewBox.X, -spec.viewBox.Y)
+		contentM = spec.aspect.fitMatrix2D(spec.viewBox, w, h)
 	} else if spec.contentUnits == unitsObjectBoundingBox && hasTargetBBox {
 		contentM = rasterx.Identity.Scale(targetBBox.W, targetBBox.H)
 	}
@@ -343,13 +352,22 @@ func (p *painter) patternPaint(patIdx int32, opacity float64, m rasterx.Matrix2D
 	}
 	fw := pat.w * scaleX
 	fh := pat.h * scaleY
+	if math.IsNaN(fw) || math.IsNaN(fh) || fw <= 0 || fh <= 0 {
+		return rasterx.Paint{}
+	}
+	if math.IsInf(fw, 0) {
+		fw = maxPatternTileDim
+	}
+	if math.IsInf(fh, 0) {
+		fh = maxPatternTileDim
+	}
 	if fw > maxPatternTileDim || fh > maxPatternTileDim {
 		shrink := min(maxPatternTileDim/fw, maxPatternTileDim/fh)
 		fw *= shrink
 		fh *= shrink
 	}
-	tilePxW := max(1, int(math.Ceil(fw)))
-	tilePxH := max(1, int(math.Ceil(fh)))
+	tilePxW := max(1, min(maxPatternTileDim, int(math.Ceil(fw))))
+	tilePxH := max(1, min(maxPatternTileDim, int(math.Ceil(fh))))
 
 	tile := p.rasterizePatternTile(patIdx, pat, tilePxW, tilePxH)
 	if tile == nil {
@@ -357,56 +375,188 @@ func (p *painter) patternPaint(patIdx int32, opacity float64, m rasterx.Matrix2D
 	}
 
 	inv := tileToDev.Invert()
-	kx := float64(tilePxW) / pat.w
-	ky := float64(tilePxH) / pat.h
-	patX, patY, patW, patH := pat.x, pat.y, pat.w, pat.h
-	pix := tile.Pix
-	stride := tile.Stride
-	op := min(max(opacity, 0), 1)
-	fullOp := op >= 1.0-1e-9
+	ps := &p.patSpan
+	*ps = patternSpanPainter{
+		pix:     tile.Pix,
+		stride:  tile.Stride,
+		tileW:   tilePxW,
+		tileH:   tilePxH,
+		patX:    pat.x,
+		patY:    pat.y,
+		patW:    pat.w,
+		patH:    pat.h,
+		invPatW: 1.0 / pat.w,
+		invPatH: 1.0 / pat.h,
+		kx:      float64(tilePxW) / pat.w,
+		ky:      float64(tilePxH) / pat.h,
+		inv:     inv,
+		op:      min(max(opacity, 0), 1),
+		fullOp:  opacity >= 1.0-1e-9,
+		nearest: (tilePxW == 1 && tilePxH == 1) || (math.Abs(tileToDev.B) < 1e-6 && math.Abs(tileToDev.C) < 1e-6 && math.Abs(math.Abs(fw-float64(tilePxW))) < 1e-3 && math.Abs(math.Abs(fh-float64(tilePxH))) < 1e-3 && math.Abs(scaleX-float64(tilePxW)/pat.w) < 1e-6 && math.Abs(scaleY-float64(tilePxH)/pat.h) < 1e-6),
+	}
+	return rasterx.Paint{Span: ps}
+}
 
-	return rasterx.FuncPaint(func(x, y int) color.RGBA64 {
-		fx := float64(x) + 0.5
-		fy := float64(y) + 0.5
-		px := inv.A*fx + inv.C*fy + inv.E
-		py := inv.B*fx + inv.D*fy + inv.F
-		u := math.Mod(px-patX, patW)
-		if u < 0 {
-			u += patW
+// patternSpanPainter blends a repeating pattern tile directly over a row span
+// without per-pixel FuncPaint closures or math.Mod calls.
+type patternSpanPainter struct {
+	pix     []uint8
+	stride  int
+	tileW   int
+	tileH   int
+	patX    float64
+	patY    float64
+	patW    float64
+	patH    float64
+	invPatW float64
+	invPatH float64
+	kx      float64
+	ky      float64
+	inv     rasterx.Matrix2D
+	op      float64
+	fullOp  bool
+	nearest bool
+}
+
+func wrapUnitFloat(d, period, invPeriod float64) float64 {
+	r := d - float64(math.Floor(d*invPeriod)*period)
+	if r < 0 {
+		r += period
+	} else if r >= period {
+		r -= period
+	}
+	return r
+}
+
+func (ps *patternSpanPainter) BlendSpan(pix []uint8, mask []uint16, alphaMask []uint8, x0, y int) {
+	fx := float64(x0) + 0.5
+	fy := float64(y) + 0.5
+	px := float64(ps.inv.A*fx) + float64(ps.inv.C*fy) + ps.inv.E - ps.patX
+	py := float64(ps.inv.B*fx) + float64(ps.inv.D*fy) + ps.inv.F - ps.patY
+	stepX, stepY := ps.inv.A, ps.inv.B
+	tw, th := ps.tileW, ps.tileH
+	tpix, stride := ps.pix, ps.stride
+	patW, patH := ps.patW, ps.patH
+	invW, invH := ps.invPatW, ps.invPatH
+	kx, ky := ps.kx, ps.ky
+	op, fullOp := ps.op, ps.fullOp
+	nearest := ps.nearest
+
+	for i, ma16 := range mask {
+		if ma16 == 0 {
+			px += stepX
+			py += stepY
+			continue
 		}
-		v := math.Mod(py-patY, patH)
-		if v < 0 {
-			v += patH
+		var am uint32 = 255
+		if alphaMask != nil {
+			am = uint32(alphaMask[i])
+			if am == 0 {
+				px += stepX
+				py += stepY
+				continue
+			}
 		}
-		tx := int(u * kx)
-		if tx >= tilePxW {
-			tx = tilePxW - 1
-		} else if tx < 0 {
-			tx = 0
+		u := wrapUnitFloat(px, patW, invW)
+		v := wrapUnitFloat(py, patH, invH)
+		px += stepX
+		py += stepY
+
+		var sr, sg, sb, sa uint32
+		if nearest {
+			tx := int(u * kx)
+			if tx >= tw {
+				tx = tw - 1
+			} else if tx < 0 {
+				tx = 0
+			}
+			ty := int(v * ky)
+			if ty >= th {
+				ty = th - 1
+			} else if ty < 0 {
+				ty = 0
+			}
+			off := ty*stride + tx*4
+			sa = uint32(tpix[off+3])
+			if sa == 0 {
+				continue
+			}
+			sr = uint32(tpix[off]) * 0x101
+			sg = uint32(tpix[off+1]) * 0x101
+			sb = uint32(tpix[off+2]) * 0x101
+			sa *= 0x101
+		} else {
+			su := float64(u*kx) - 0.5
+			sv := float64(v*ky) - 0.5
+			if math.IsNaN(su) || math.IsNaN(sv) {
+				continue
+			}
+			x0f := math.Floor(su)
+			y0f := math.Floor(sv)
+			wx := su - x0f
+			wy := sv - y0f
+			tx0 := int(x0f) % tw
+			if tx0 < 0 {
+				tx0 += tw
+			}
+			ty0 := int(y0f) % th
+			if ty0 < 0 {
+				ty0 += th
+			}
+			tx1 := tx0 + 1
+			if tx1 >= tw {
+				tx1 = 0
+			}
+			ty1 := ty0 + 1
+			if ty1 >= th {
+				ty1 = 0
+			}
+			o00 := ty0*stride + tx0*4
+			o10 := ty0*stride + tx1*4
+			o01 := ty1*stride + tx0*4
+			o11 := ty1*stride + tx1*4
+			omx := 1.0 - wx
+			omy := 1.0 - wy
+			w00 := float64(omx * omy)
+			w10 := float64(wx * omy)
+			w01 := float64(omx * wy)
+			w11 := float64(wx * wy)
+			fa := float64(float64(tpix[o00+3])*w00) + float64(float64(tpix[o10+3])*w10) + float64(float64(tpix[o01+3])*w01) + float64(float64(tpix[o11+3])*w11)
+			if fa <= 0 {
+				continue
+			}
+			fr := float64(float64(tpix[o00])*w00) + float64(float64(tpix[o10])*w10) + float64(float64(tpix[o01])*w01) + float64(float64(tpix[o11])*w11)
+			fg := float64(float64(tpix[o00+1])*w00) + float64(float64(tpix[o10+1])*w10) + float64(float64(tpix[o01+1])*w01) + float64(float64(tpix[o11+1])*w11)
+			fb := float64(float64(tpix[o00+2])*w00) + float64(float64(tpix[o10+2])*w10) + float64(float64(tpix[o01+2])*w01) + float64(float64(tpix[o11+2])*w11)
+			sr = min(uint32(float64(fr*257.0)+0.5), 65535)
+			sg = min(uint32(float64(fg*257.0)+0.5), 65535)
+			sb = min(uint32(float64(fb*257.0)+0.5), 65535)
+			sa = min(uint32(float64(fa*257.0)+0.5), 65535)
 		}
-		ty := int(v * ky)
-		if ty >= tilePxH {
-			ty = tilePxH - 1
-		} else if ty < 0 {
-			ty = 0
-		}
-		off := ty*stride + tx*4
-		r, g, b, a := uint32(pix[off]), uint32(pix[off+1]), uint32(pix[off+2]), uint32(pix[off+3])
-		if a == 0 {
-			return color.RGBA64{}
-		}
-		r *= 0x101
-		g *= 0x101
-		b *= 0x101
-		a *= 0x101
 		if !fullOp {
-			r = uint32(math.Round(float64(r) * op))
-			g = uint32(math.Round(float64(g) * op))
-			b = uint32(math.Round(float64(b) * op))
-			a = uint32(math.Round(float64(a) * op))
+			sr = uint32(float64(float64(sr)*op) + 0.5)
+			sg = uint32(float64(float64(sg)*op) + 0.5)
+			sb = uint32(float64(float64(sb)*op) + 0.5)
+			sa = uint32(float64(float64(sa)*op) + 0.5)
 		}
-		return color.RGBA64{R: uint16(r), G: uint16(g), B: uint16(b), A: uint16(a)}
-	})
+		if am < 255 {
+			sr = sr * am / 255
+			sg = sg * am / 255
+			sb = sb * am / 255
+			sa = sa * am / 255
+		}
+		q := pix[4*i : 4*i+4 : 4*i+4]
+		ma := uint32(ma16)
+		if ma == 0xffff && sa == 0xffff {
+			q[0], q[1], q[2], q[3] = uint8(sr>>8), uint8(sg>>8), uint8(sb>>8), 0xff
+			continue
+		}
+		a := 0xffff - (sa * ma / 0xffff)
+		q[0] = uint8(uint16((uint32(q[0])*0x101*a+sr*ma)/0xffff) >> 8)
+		q[1] = uint8(uint16((uint32(q[1])*0x101*a+sg*ma)/0xffff) >> 8)
+		q[2] = uint8(uint16((uint32(q[2])*0x101*a+sb*ma)/0xffff) >> 8)
+		q[3] = uint8(uint16((uint32(q[3])*0x101*a+sa*ma)/0xffff) >> 8)
+	}
 }
 
 func (p *painter) rasterizePatternTile(patIdx int32, pat *patternScope, w, h int) *image.RGBA {

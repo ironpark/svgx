@@ -8,17 +8,32 @@ import (
 	"strings"
 )
 
+func isVarCallAt(s string, i int) bool {
+	return i+4 <= len(s) &&
+		(i == 0 || !isCSSIdentChar(s[i-1])) &&
+		(s[i] == 'v' || s[i] == 'V') &&
+		(s[i+1] == 'a' || s[i+1] == 'A') &&
+		(s[i+2] == 'r' || s[i+2] == 'R') &&
+		s[i+3] == '('
+}
+
 // ContainsVar reports whether s contains a CSS var(...) functional notation
-// (ASCII case-insensitive).
+// (ASCII case-insensitive, respecting CSS identifier boundaries).
 func ContainsVar(s string) bool {
-	n := len(s)
-	for i := 0; i+4 <= n; i++ {
-		if (s[i] == 'v' || s[i] == 'V') &&
-			(s[i+1] == 'a' || s[i+1] == 'A') &&
-			(s[i+2] == 'r' || s[i+2] == 'R') &&
-			s[i+3] == '(' {
+	off := 3
+	for off < len(s) {
+		idx := strings.IndexByte(s[off:], '(')
+		if idx < 0 {
+			return false
+		}
+		p := off + idx
+		if (s[p-3] == 'v' || s[p-3] == 'V') &&
+			(s[p-2] == 'a' || s[p-2] == 'A') &&
+			(s[p-1] == 'r' || s[p-1] == 'R') &&
+			(p == 3 || !isCSSIdentChar(s[p-4])) {
 			return true
 		}
+		off = p + 1
 	}
 	return false
 }
@@ -41,7 +56,38 @@ func resolveVarImpl(s *Stylesheet, e ElemID, val string) (string, bool) {
 			vars = ss.elemVars[e]
 		}
 	}
-	return resolveVarDepth(val, vars, nil, 0)
+	var st varResolveState
+	return resolveVarDepth(val, vars, nil, 0, &st)
+}
+
+func resolveVarWithOverridesImpl(s *Stylesheet, e ElemID, val string, overrides, scratch map[string]string) (string, bool) {
+	if !ContainsVar(val) {
+		return val, true
+	}
+	if len(overrides) == 0 {
+		return resolveVarImpl(s, e, val)
+	}
+	var base map[string]string
+	if s != nil && s.impl != nil {
+		if ss, ok := s.impl.(*stylesheetImpl); ok && e >= 0 && int(e) < len(ss.elemVars) {
+			base = ss.elemVars[e]
+		}
+	}
+	var merged map[string]string
+	if scratch != nil {
+		clear(scratch)
+		merged = scratch
+	} else {
+		merged = make(map[string]string, len(base)+len(overrides))
+	}
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range overrides {
+		merged[k] = v
+	}
+	var st varResolveState
+	return resolveVarDepth(val, merged, nil, 0, &st)
 }
 
 func (ss *stylesheetImpl) resolveVar(e ElemID, val string) (string, bool) {
@@ -52,7 +98,8 @@ func (ss *stylesheetImpl) resolveVar(e ElemID, val string) (string, bool) {
 	if ss != nil && e >= 0 && int(e) < len(ss.elemVars) {
 		vars = ss.elemVars[e]
 	}
-	return resolveVarDepth(val, vars, nil, 0)
+	var st varResolveState
+	return resolveVarDepth(val, vars, nil, 0, &st)
 }
 
 func buildCustomProps(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView) {
@@ -119,13 +166,32 @@ func buildCustomProps(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView) {
 	ss.elemVars = elemVars
 }
 
-const maxVarResolveDepth = 16
+const (
+	maxVarResolveDepth  = 16
+	maxVarExpansions    = 256
+	maxVarExpandedBytes = 64 * 1024
+)
 
-func resolveVarDepth(v string, vars map[string]string, stack []string, depth int) (string, bool) {
+type varResolveState struct {
+	expansions int
+	bytes      int
+	aborted    bool // true when depth/expansion/byte budget is exceeded (stops fallback backtracking)
+}
+
+func resolveVarDepth(v string, vars map[string]string, stack []string, depth int, st *varResolveState) (string, bool) {
+	if st.aborted {
+		return "", false
+	}
 	if depth > maxVarResolveDepth {
+		st.aborted = true
 		return "", false
 	}
 	if !ContainsVar(v) {
+		st.bytes += len(v)
+		if st.bytes > maxVarExpandedBytes {
+			st.aborted = true
+			return "", false
+		}
 		return v, true
 	}
 	var b strings.Builder
@@ -140,11 +206,12 @@ func resolveVarDepth(v string, vars map[string]string, stack []string, depth int
 			i = next
 			continue
 		}
-		if i+4 <= n &&
-			(c == 'v' || c == 'V') &&
-			(v[i+1] == 'a' || v[i+1] == 'A') &&
-			(v[i+2] == 'r' || v[i+2] == 'R') &&
-			v[i+3] == '(' {
+		if isVarCallAt(v, i) {
+			st.expansions++
+			if st.expansions > maxVarExpansions {
+				st.aborted = true
+				return "", false
+			}
 			start := i + 4
 			paren := 1
 			j := start
@@ -170,31 +237,48 @@ func resolveVarDepth(v string, vars map[string]string, stack []string, depth int
 			inner := v[start:j]
 			name, fallback, hasFallback := splitVarArgs(inner)
 			name = strings.TrimSpace(name)
-			if !strings.HasPrefix(name, "--") || slices.Contains(stack, name) {
+			if !strings.HasPrefix(name, "--") {
 				return "", false
 			}
 			var repl string
-			if rawVal, ok := vars[name]; ok {
-				res, ok2 := resolveVarDepth(rawVal, vars, append(stack, name), depth+1)
+			resolved := false
+			if rawVal, ok := vars[name]; ok && !slices.Contains(stack, name) {
+				if res, ok2 := resolveVarDepth(rawVal, vars, append(stack, name), depth+1, st); ok2 {
+					repl = res
+					resolved = true
+				} else if st.aborted {
+					return "", false
+				}
+			}
+			if !resolved {
+				if !hasFallback {
+					return "", false
+				}
+				res, ok2 := resolveVarDepth(strings.TrimSpace(fallback), vars, stack, depth+1, st)
 				if !ok2 {
 					return "", false
 				}
 				repl = res
-			} else if hasFallback {
-				res, ok2 := resolveVarDepth(strings.TrimSpace(fallback), vars, stack, depth+1)
-				if !ok2 {
-					return "", false
-				}
-				repl = res
-			} else {
-				return "", false
 			}
 			b.WriteString(repl)
+			if b.Len() > maxVarExpandedBytes {
+				st.aborted = true
+				return "", false
+			}
 			i = j + 1
 			continue
 		}
 		b.WriteByte(c)
 		i++
+	}
+	if b.Len() > maxVarExpandedBytes {
+		st.aborted = true
+		return "", false
+	}
+	st.bytes += b.Len()
+	if st.bytes > maxVarExpandedBytes {
+		st.aborted = true
+		return "", false
 	}
 	return b.String(), true
 }

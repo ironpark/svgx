@@ -51,6 +51,10 @@ const (
 	pbFontFamily
 	pbLetterSpacing
 	pbTextAnchor
+	pbFontStyle
+	pbDominantBaseline
+	pbTextDecoration
+	pbWhiteSpace
 )
 
 type transformBoxKind uint8
@@ -112,6 +116,11 @@ type stylePatchExtra struct {
 	textAnchor    textAnchor
 	fontBold      bool
 	fontMono      bool
+	fontSerif     bool
+	fontItalic    bool
+	baseline      textBaseline
+	decoration    textDecor
+	preserveSpace bool
 }
 
 func (p *stylePatch) ensureExtra() *stylePatchExtra {
@@ -122,11 +131,23 @@ func (p *stylePatch) ensureExtra() *stylePatchExtra {
 }
 
 func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl) {
+	if sp := resolveElementStylePatchWithVars(sc, eid, fallbackClasses, nil, nil); sp != nil {
+		sc.elems[eid].spec = sp
+	}
+}
+
+func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl, varOverrides, varScratch map[string]string) *stylePatch {
 	e := &sc.elems[eid]
+	runtime := len(varOverrides) > 0
 	var p stylePatch
+	sawVar := false
 
 	resolveVal := func(v string) (string, bool) {
 		if svganim.ContainsVar(v) {
+			sawVar = true
+			if runtime {
+				return sc.stylesheet.ResolveVarWithOverrides(eid, v, varOverrides, varScratch)
+			}
 			return sc.stylesheet.ResolveVar(eid, v)
 		}
 		return v, true
@@ -150,6 +171,9 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 			"refx", "refy", "markerwidth", "markerheight", "orient", "markerunits",
 			"clippathunits", "maskunits", "maskcontentunits", "xmlns":
 		default:
+			if k == "space" && attr.Name.Space != "" && attr.Name.Space != "http://www.w3.org/XML/1998/namespace" && attr.Name.Space != "xml" {
+				continue
+			}
 			if rv, ok := resolveVal(strings.TrimSpace(attr.Value)); ok {
 				applyStyleDecl(&p, sc, k, rv, false)
 			}
@@ -165,7 +189,9 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 			}
 			if d.Important {
 				cssImportant = append(cssImportant, d)
-				sc.hasStaticSceneOnly = true
+				if !runtime {
+					sc.hasStaticSceneOnly = true
+				}
 				continue
 			}
 			if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
@@ -201,7 +227,9 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 			v := strings.TrimSpace(d.Value)
 			if d.Important {
 				inlineImportant = append(inlineImportant, svganim.Decl{Name: k, Value: v, Important: true})
-				sc.hasStaticSceneOnly = true
+				if !runtime {
+					sc.hasStaticSceneOnly = true
+				}
 				continue
 			}
 			if rv, ok := resolveVal(v); ok {
@@ -224,19 +252,26 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 		}
 	}
 
-	// Track whether static scene-only features are active.
-	if (p.bits&pbDisplay != 0 && p.displayNone) ||
-		(p.bits&pbVisibility != 0 && p.hidden) ||
-		(p.extra != nil && ((p.bits&pbTransformOrigin != 0 && (p.extra.origin[0].Val != 0 || p.extra.origin[1].Val != 0)) ||
-			(p.bits&pbTransformBox != 0 && p.extra.tbox != tbViewBox) ||
-			p.extra.xformHasPct)) {
-		sc.hasStaticSceneOnly = true
+	if !runtime {
+		if sawVar {
+			e.hasVar = true
+			sc.hasStaticSceneOnly = true
+		}
+		// Track whether static scene-only features are active.
+		if (p.bits&pbDisplay != 0 && p.displayNone) ||
+			(p.bits&pbVisibility != 0 && p.hidden) ||
+			(p.extra != nil && ((p.bits&pbTransformOrigin != 0 && (p.extra.origin[0].Val != 0 || p.extra.origin[1].Val != 0)) ||
+				(p.bits&pbTransformBox != 0 && p.extra.tbox != tbViewBox) ||
+				p.extra.xformHasPct)) {
+			sc.hasStaticSceneOnly = true
+		}
 	}
 
 	if p.bits != 0 {
 		cp := p
-		e.spec = &cp
+		return &cp
 	}
+	return nil
 }
 
 func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
@@ -537,12 +572,14 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 		if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
 			curSize = p.extra.fontSize
 		}
-		if sz, bold, mono, ok := parseFontShorthand(v, curSize); ok {
-			p.bits |= pbFontSize | pbFontWeight | pbFontFamily
+		if sz, bold, italic, mono, serif, ok := parseFontShorthand(v, curSize); ok {
+			p.bits |= pbFontSize | pbFontWeight | pbFontStyle | pbFontFamily
 			ex := p.ensureExtra()
 			ex.fontSize = sz
 			ex.fontBold = bold
+			ex.fontItalic = italic
 			ex.fontMono = mono
+			ex.fontSerif = serif
 		}
 	case "font-size":
 		curSize := 16.0
@@ -568,9 +605,48 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 				p.ensureExtra().fontBold = w >= 600
 			}
 		}
+	case "font-style":
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "italic", "oblique":
+			p.bits |= pbFontStyle
+			p.ensureExtra().fontItalic = true
+		case "normal":
+			p.bits |= pbFontStyle
+			p.ensureExtra().fontItalic = false
+		}
 	case "font-family":
 		p.bits |= pbFontFamily
-		p.ensureExtra().fontMono = isMonoFontFamily(v)
+		ex := p.ensureExtra()
+		ex.fontMono = isMonoFontFamily(v)
+		ex.fontSerif = !ex.fontMono && isSerifFontFamily(v)
+	case "dominant-baseline", "alignment-baseline":
+		if bl, ok := parseTextBaseline(v); ok {
+			p.bits |= pbDominantBaseline
+			p.ensureExtra().baseline = bl
+		}
+	case "text-decoration":
+		if dec, ok := parseTextDecoration(v); ok {
+			p.bits |= pbTextDecoration
+			p.ensureExtra().decoration = dec
+		}
+	case "white-space":
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "pre", "pre-wrap", "break-spaces":
+			p.bits |= pbWhiteSpace
+			p.ensureExtra().preserveSpace = true
+		case "normal", "nowrap", "pre-line":
+			p.bits |= pbWhiteSpace
+			p.ensureExtra().preserveSpace = false
+		}
+	case "space":
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "preserve":
+			p.bits |= pbWhiteSpace
+			p.ensureExtra().preserveSpace = true
+		case "default":
+			p.bits |= pbWhiteSpace
+			p.ensureExtra().preserveSpace = false
+		}
 	case "letter-spacing":
 		if strings.EqualFold(strings.TrimSpace(v), "normal") {
 			p.bits |= pbLetterSpacing

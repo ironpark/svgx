@@ -278,7 +278,24 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		return g, nil
 	}
 
-	var p rasterx.Path
+	var initCap int
+	switch g.kind {
+	case geomRect:
+		if g.setRx || g.setRy {
+			initCap = 41
+		} else {
+			initCap = 13
+		}
+	case geomLine:
+		initCap = 6
+	case geomCircle, geomEllipse:
+		initCap = 32
+	case geomPolyline, geomPolygon:
+		if n := len(g.points); n >= 4 {
+			initCap = (n/2)*3 + 1
+		}
+	}
+	p := make(rasterx.Path, 0, initCap)
 	g.buildInto(&p)
 	return g, p
 }

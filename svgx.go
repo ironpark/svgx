@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
@@ -63,6 +64,10 @@ type ParseOptions struct {
 	// and <marker> expansion may produce, at parse time and on every draw.
 	// Zero means DefaultMaxExpandedElements.
 	MaxExpandedElements int
+	// Fonts configures custom fonts (and optionally disables OS fallback font
+	// loading) for rendering <text> and <tspan> elements. A nil Fonts uses the
+	// embedded Go fonts plus OS fallback fonts.
+	Fonts *FontSet
 }
 
 func (o *ParseOptions) limits() limits {
@@ -85,6 +90,8 @@ func (o *ParseOptions) limits() limits {
 type Document struct {
 	limits  limits
 	viewBox Rect
+	aspect  preserveAspectRatio
+	fonts   *FontSet
 	grads   map[string]*rasterx.Gradient
 	paths   []svgPath
 
@@ -101,7 +108,7 @@ var (
 )
 
 // Parse reads an SVG document from r with the default limits. It fails on
-// elements or path commands it cannot draw rather than silently dropping them.
+// elements or style values it cannot draw rather than silently dropping them.
 func Parse(r io.Reader) (*Document, error) {
 	return ParseWithOptions(r, nil)
 }
@@ -111,6 +118,13 @@ func ParseWithOptions(r io.Reader, opts *ParseOptions) (*Document, error) {
 	d, err := parseDocument(r, opts.limits())
 	if err != nil {
 		return nil, wrapErr(err)
+	}
+	if opts != nil && opts.Fonts != nil {
+		cp := *opts.Fonts
+		if len(cp.Fallback) > 0 {
+			cp.Fallback = slices.Clone(cp.Fallback)
+		}
+		d.fonts = &cp
 	}
 	return d, nil
 }
@@ -134,18 +148,12 @@ func (d *Document) ViewBox() Rect {
 }
 
 // FitMatrix returns the matrix that maps the document's viewBox into a
-// width-by-height pixel rectangle at the origin, scaled uniformly and
-// centered, as preserveAspectRatio="xMidYMid meet" does. It is the identity
+// width-by-height pixel rectangle at the origin according to the root <svg>'s
+// preserveAspectRatio (defaulting to "xMidYMid meet"). It is the identity
 // for a document without a viewBox or for a non-positive size.
 func (d *Document) FitMatrix(width, height float64) Matrix {
-	vb := d.ViewBox()
-	var m Matrix
-	if !(vb.W > 0 && vb.H > 0 && width > 0 && height > 0) {
-		return m
+	if d == nil {
+		return Matrix{}
 	}
-	s := min(width/vb.W, height/vb.H)
-	m.Translate(-vb.X, -vb.Y)
-	m.Scale(s, s)
-	m.Translate((width-vb.W*s)/2, (height-vb.H*s)/2)
-	return m
+	return d.aspect.fitMatrix(d.ViewBox(), width, height)
 }

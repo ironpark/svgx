@@ -87,6 +87,8 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		kind = kindMarkerContent
 	case "pattern":
 		kind = kindPatternContent
+	case "symbol":
+		kind = kindSymbol
 	case "linearGradient", "radialGradient", "stop":
 		kind = kindGradient
 	case "style", "title", "desc":
@@ -175,6 +177,20 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 			b.sc.patterns[id] = eid
 		}
 	}
+	if tag == "svg" && parent < 0 {
+		for _, a := range attrs {
+			if a.Name.Local == "preserveAspectRatio" {
+				if par, ok := parsePreserveAspectRatio(a.Value); ok {
+					b.sc.doc.aspect = par
+					b.sc.hasStaticSceneOnly = true
+				}
+				break
+			}
+		}
+	}
+	if tag == "symbol" {
+		b.sc.hasStaticSceneOnly = true
+	}
 	if tag == "text" {
 		b.sawText = true
 	}
@@ -213,13 +229,17 @@ func (b *sceneBuilder) endElement(se xml.EndElement) {
 }
 
 func (b *sceneBuilder) addStylesheet(text string) {
+	decls, adv := parseBraceAwareClasses(text)
+	b.addStylesheetParsed(text, decls, adv)
+}
+
+func (b *sceneBuilder) addStylesheetParsed(text string, decls map[string][]svganim.Decl, adv bool) {
 	if text != "" {
 		b.sc.rawStyles = append(b.sc.rawStyles, text)
 	}
 	if b.sawRenderedElem {
 		b.sawLateStyle = true
 	}
-	decls, adv := parseBraceAwareClasses(text)
 	if adv {
 		b.sawAdvancedCSSRules = true
 	}
@@ -240,6 +260,7 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 	if animBuilder != nil {
 		sc.animSet, sc.stylesheet, sc.diags = animBuilder.Compile(sc)
 	}
+	resolveGradients(sc, b.fallbackClasses)
 	if b.sawLateStyle || b.sawText || len(sc.patterns) > 0 || (sc.stylesheet != nil && (b.sawAdvancedCSSRules || sc.stylesheet.HasCustomProps())) || hasOverlappingClassDecls(b.fallbackClasses) {
 		sc.hasStaticSceneOnly = true
 	}
@@ -267,6 +288,343 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 		sc.doc.usesCurrentColor = true
 	}
 	return sc
+}
+
+// resolveGradients resolves <stop> styles (presentation attrs with var(), CSS
+// rules, and inline style="...") and <linearGradient>/<radialGradient> href /
+// xlink:href template inheritance once stylesheets have been compiled.
+func resolveGradients(sc *scene, fallbackClasses map[string][]svganim.Decl) {
+	if len(sc.grads) == 0 {
+		return
+	}
+	gradElems := make(map[string]svganim.ElemID, len(sc.grads))
+	for i := range sc.elems {
+		el := &sc.elems[i]
+		if (el.tag != "linearGradient" && el.tag != "radialGradient") || el.id == "" {
+			continue
+		}
+		gradElems[el.id] = svganim.ElemID(i)
+		g := sc.grads[el.id]
+		if g == nil || len(g.Stops) == 0 {
+			continue
+		}
+		stopIdx := 0
+		for _, cid := range el.children {
+			if sc.elems[cid].tag != "stop" {
+				continue
+			}
+			if stopIdx >= len(g.Stops) {
+				break
+			}
+			if resolveStopDecls(sc, cid, &g.Stops[stopIdx], fallbackClasses, nil, nil) {
+				if sc.gradHasVar == nil {
+					sc.gradHasVar = make(map[string]bool, 4)
+				}
+				sc.gradHasVar[el.id] = true
+			}
+			stopIdx++
+		}
+	}
+
+	// Snapshot base gradients before applying href inheritance so forward/chain
+	// references resolve deterministically regardless of document order.
+	bases := make(map[string]rasterx.Gradient, len(gradElems))
+	for id, eid := range gradElems {
+		if g := sc.grads[id]; g != nil {
+			cp := *g
+			if len(g.Stops) > 0 {
+				cp.Stops = slices.Clone(g.Stops)
+			}
+			bases[id] = cp
+		}
+		_ = eid
+	}
+
+	for id, eid := range gradElems {
+		href := elemHref(&sc.elems[eid])
+		if !strings.HasPrefix(href, "#") {
+			continue
+		}
+		g := sc.grads[id]
+		if g == nil {
+			continue
+		}
+		sc.hasStaticSceneOnly = true
+		own := parseGradFieldMask(&sc.elems[eid])
+		hasMask := own
+		resolved := bases[id]
+		var visited [8]svganim.ElemID
+		seen := append(visited[:0], eid)
+		curHref := href
+		for strings.HasPrefix(curHref, "#") {
+			refID := curHref[1:]
+			refElem, ok := gradElems[refID]
+			if !ok || slices.Contains(seen, refElem) {
+				break
+			}
+			base, ok := bases[refID]
+			if !ok {
+				break
+			}
+			seen = append(seen, refElem)
+			baseMask := parseGradFieldMask(&sc.elems[refElem])
+			if hasMask&gfUnits == 0 && baseMask&gfUnits != 0 {
+				resolved.Units = base.Units
+				hasMask |= gfUnits
+			}
+			if hasMask&gfTransform == 0 && baseMask&gfTransform != 0 {
+				resolved.Matrix = base.Matrix
+				hasMask |= gfTransform
+			}
+			if hasMask&gfSpread == 0 && baseMask&gfSpread != 0 {
+				resolved.Spread = base.Spread
+				hasMask |= gfSpread
+			}
+			if !resolved.IsRadial && !base.IsRadial {
+				if hasMask&gfX1 == 0 && baseMask&gfX1 != 0 {
+					resolved.Points[0] = base.Points[0]
+					hasMask |= gfX1
+				}
+				if hasMask&gfY1 == 0 && baseMask&gfY1 != 0 {
+					resolved.Points[1] = base.Points[1]
+					hasMask |= gfY1
+				}
+				if hasMask&gfX2 == 0 && baseMask&gfX2 != 0 {
+					resolved.Points[2] = base.Points[2]
+					hasMask |= gfX2
+				}
+				if hasMask&gfY2 == 0 && baseMask&gfY2 != 0 {
+					resolved.Points[3] = base.Points[3]
+					hasMask |= gfY2
+				}
+			} else if resolved.IsRadial && base.IsRadial {
+				if hasMask&gfCX == 0 && baseMask&gfCX != 0 {
+					resolved.Points[0] = base.Points[0]
+					hasMask |= gfCX
+				}
+				if hasMask&gfCY == 0 && baseMask&gfCY != 0 {
+					resolved.Points[1] = base.Points[1]
+					hasMask |= gfCY
+				}
+				if hasMask&gfFX == 0 && baseMask&gfFX != 0 {
+					resolved.Points[2] = base.Points[2]
+					hasMask |= gfFX
+				}
+				if hasMask&gfFY == 0 && baseMask&gfFY != 0 {
+					resolved.Points[3] = base.Points[3]
+					hasMask |= gfFY
+				}
+				if hasMask&gfR == 0 && baseMask&gfR != 0 {
+					resolved.Points[4] = base.Points[4]
+					hasMask |= gfR
+				}
+			}
+			if len(resolved.Stops) == 0 && len(base.Stops) > 0 {
+				resolved.Stops = slices.Clone(base.Stops)
+				if sc.gradHasVar[refID] {
+					if sc.gradHasVar == nil {
+						sc.gradHasVar = make(map[string]bool, 4)
+					}
+					sc.gradHasVar[id] = true
+				}
+				for _, s := range resolved.Stops {
+					if s.StopColor == currentColorMark {
+						sc.doc.usesCurrentColor = true
+						sc.doc.gradHasCurrentColor = true
+						break
+					}
+				}
+			}
+			curHref = elemHref(&sc.elems[refElem])
+		}
+		if resolved.IsRadial {
+			if hasMask&gfFX == 0 {
+				resolved.Points[2] = resolved.Points[0]
+			}
+			if hasMask&gfFY == 0 {
+				resolved.Points[3] = resolved.Points[1]
+			}
+		}
+		*g = resolved
+	}
+}
+
+type gradFieldMask uint16
+
+const (
+	gfUnits gradFieldMask = 1 << iota
+	gfTransform
+	gfSpread
+	gfX1
+	gfY1
+	gfX2
+	gfY2
+	gfCX
+	gfCY
+	gfFX
+	gfFY
+	gfR
+)
+
+func parseGradFieldMask(el *element) gradFieldMask {
+	var m gradFieldMask
+	for _, a := range el.attrs {
+		switch a.Name.Local {
+		case "gradientUnits":
+			m |= gfUnits
+		case "gradientTransform":
+			m |= gfTransform
+		case "spreadMethod":
+			m |= gfSpread
+		case "x1":
+			m |= gfX1
+		case "y1":
+			m |= gfY1
+		case "x2":
+			m |= gfX2
+		case "y2":
+			m |= gfY2
+		case "cx":
+			m |= gfCX
+		case "cy":
+			m |= gfCY
+		case "fx":
+			m |= gfFX
+		case "fy":
+			m |= gfFY
+		case "r":
+			m |= gfR
+		}
+	}
+	return m
+}
+
+func elemHref(el *element) string {
+	var href, xlinkHref string
+	for _, a := range el.attrs {
+		if a.Name.Local == "href" {
+			if a.Name.Space == "" {
+				href = strings.TrimSpace(a.Value)
+			} else {
+				xlinkHref = strings.TrimSpace(a.Value)
+			}
+		}
+	}
+	if href != "" {
+		return href
+	}
+	return xlinkHref
+}
+
+func resolveStopDecls(sc *scene, cid svganim.ElemID, stop *rasterx.GradStop, fallbackClasses map[string][]svganim.Decl, varOverrides, varScratch map[string]string) bool {
+	sawVar := false
+	runtime := len(varOverrides) > 0
+	applyDecl := func(k, raw string) {
+		if k != "stop-color" && k != "stop-opacity" {
+			return
+		}
+		v := strings.TrimSpace(raw)
+		if svganim.ContainsVar(v) {
+			sawVar = true
+			var res string
+			var ok bool
+			if runtime {
+				res, ok = sc.stylesheet.ResolveVarWithOverrides(cid, v, varOverrides, varScratch)
+			} else {
+				res, ok = sc.stylesheet.ResolveVar(cid, v)
+			}
+			if !ok {
+				return
+			}
+			v = strings.TrimSpace(res)
+		}
+		switch k {
+		case "stop-color":
+			if strings.EqualFold(v, "currentcolor") {
+				stop.StopColor = currentColorMark
+				if !runtime {
+					sc.doc.usesCurrentColor = true
+					sc.doc.gradHasCurrentColor = true
+				}
+			} else if c, err := parseColorFlexible(v); err == nil {
+				stop.StopColor = c
+			}
+		case "stop-opacity":
+			if op, err := parseOpacityVal(v); err == nil {
+				stop.Opacity = op
+			}
+		}
+	}
+
+	el := &sc.elems[cid]
+	// 1. Presentation attributes with var().
+	var styleAttr string
+	for _, a := range el.attrs {
+		k := strings.ToLower(a.Name.Local)
+		if k == "style" {
+			styleAttr = a.Value
+			continue
+		}
+		if (k == "stop-color" || k == "stop-opacity") && svganim.ContainsVar(a.Value) {
+			applyDecl(k, a.Value)
+		}
+	}
+	// 2. Stylesheet rules (normal first, !important saved).
+	var cssImp []svganim.Decl
+	if sc.stylesheet != nil {
+		for _, d := range sc.stylesheet.DeclsFor(sc, cid) {
+			k := strings.ToLower(d.Name)
+			if k != "stop-color" && k != "stop-opacity" {
+				continue
+			}
+			if d.Important {
+				cssImp = append(cssImp, d)
+				continue
+			}
+			applyDecl(k, d.Value)
+		}
+	} else if len(el.classes) > 0 && len(fallbackClasses) > 0 {
+		for _, cls := range el.classes {
+			for _, d := range fallbackClasses[cls] {
+				k := strings.ToLower(d.Name)
+				if k != "stop-color" && k != "stop-opacity" {
+					continue
+				}
+				if d.Important {
+					cssImp = append(cssImp, d)
+					continue
+				}
+				applyDecl(k, d.Value)
+			}
+		}
+	}
+	// 3. Inline style="..." (normal first, !important saved).
+	var inlineImp []svganim.Decl
+	if styleAttr != "" {
+		if !runtime {
+			sc.hasStaticSceneOnly = true
+		}
+		for _, d := range parseInlineDecls(styleAttr) {
+			k := strings.ToLower(strings.TrimSpace(d.Name))
+			if k != "stop-color" && k != "stop-opacity" {
+				continue
+			}
+			if d.Important {
+				inlineImp = append(inlineImp, svganim.Decl{Name: k, Value: d.Value, Important: true})
+				continue
+			}
+			applyDecl(k, d.Value)
+		}
+	}
+	// 4. CSS !important.
+	for _, d := range cssImp {
+		applyDecl(strings.ToLower(d.Name), d.Value)
+	}
+	// 5. Inline !important.
+	for _, d := range inlineImp {
+		applyDecl(d.Name, d.Value)
+	}
+	return sawVar
 }
 
 // hasReachableSceneOnlyFeatures reports whether any element reachable from

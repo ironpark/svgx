@@ -169,7 +169,25 @@ func (ev *evaluator) applyAnimations(
 					st.style.dash = parent.style.dash
 				}
 			} else if v.Kind == svganim.ValNumberList {
-				st.style.dash = v.List
+				if len(v.ListUnits) == 0 {
+					st.style.dash = v.List
+				} else {
+					dStart := len(ev.fr.dashScratch)
+					for i, dv := range v.List {
+						if i < len(v.ListUnits) {
+							switch v.ListUnits[i] {
+							case svganim.UnitPct:
+								dv = dv * diag / 100
+							case svganim.UnitEm:
+								dv *= ctx.FontSize
+							case svganim.UnitRem:
+								dv *= 16
+							}
+						}
+						ev.fr.dashScratch = append(ev.fr.dashScratch, dv)
+					}
+					st.style.dash = ev.fr.dashScratch[dStart:]
+				}
 			}
 		}
 	}

@@ -451,7 +451,7 @@ type motionProbe struct {
 // skipped, and where its items go; when it reports entered, leave, given
 // the items' destination before, undoes what enter did.
 func (ls *layerSelect) enter(ev *evaluator, eid svganim.ElemID) (skip, isOwner, entered bool, saved *[]drawItem) {
-	if ev.inClip || ev.inMarker {
+	if ev.inClip || ev.inMarker || len(ev.patStack) > 0 {
 		return false, false, false, nil
 	}
 	if ls.inside == 0 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
+	"github.com/ironpark/svgx/internal/svganim"
 )
 
 // knownTags are the elements a document may hold where it is drawn. Parse
@@ -45,6 +46,10 @@ var (
 				width, err = parseFloat(attr.Value, 64)
 			case "height":
 				height, err = parseFloat(attr.Value, 64)
+			case "preserveAspectRatio":
+				if par, ok := parsePreserveAspectRatio(attr.Value); ok {
+					c.doc.aspect = par
+				}
 			}
 			if err != nil {
 				return err
@@ -138,6 +143,8 @@ var (
 						stop.StopColor = currentColorMark
 						c.doc.usesCurrentColor = true
 						c.doc.gradHasCurrentColor = true
+					} else if svganim.ContainsVar(attr.Value) {
+						// Resolved in sceneBuilder.finish once stylesheets are compiled.
 					} else {
 						stop.StopColor, err = parseColorFlexible(attr.Value)
 					}

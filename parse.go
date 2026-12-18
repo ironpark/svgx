@@ -62,7 +62,7 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 			eid := sb.startElement(se)
 			tag := se.Name.Local
 			switch {
-			case knownTags[tag], tag == "clipPath", tag == "mask", tag == "marker", tag == "pattern":
+			case knownTags[tag], tag == "clipPath", tag == "mask", tag == "marker", tag == "pattern", tag == "symbol":
 			case sb.sc.elems[eid].kind == kindRendered:
 				return doc, errors.New("Cannot process svg element " + tag)
 			default:
@@ -118,8 +118,8 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 				text := cssText.String()
 				cssText.Reset()
 				animBuilder.Stylesheet(text)
-				sb.addStylesheet(text)
-				declsByClass, _ := parseBraceAwareClasses(text)
+				declsByClass, adv := parseBraceAwareClasses(text)
+				sb.addStylesheetParsed(text, declsByClass, adv)
 				if len(declsByClass) > 0 && p.classes == nil {
 					p.classes = make(map[string][]svganim.Decl, len(declsByClass))
 				}

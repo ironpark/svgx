@@ -393,9 +393,34 @@ func TestEasingCurvesAndSteps(t *testing.T) {
 	assertNear(t, sBoth.eval(0.99), 0.8, 1e-6, "jump-both 0.99")
 	assertNear(t, sBoth.eval(1.0), 1.0, 1e-6, "jump-both 1")
 
-	// linear(...) rejected
-	if _, err := parseCSSEasing("linear(0, 0.5 50%, 1)"); err == nil {
-		t.Error("linear(...) should return error")
+	// linear(...) CSS Easing Level 2
+	lin, err := parseCSSEasing("linear(0, 0.25 75%, 1)")
+	if err != nil {
+		t.Fatalf("linear(...) failed: %v", err)
+	}
+	assertNear(t, lin.eval(0.0), 0.0, 1e-6, "linear 0")
+	assertNear(t, lin.eval(0.375), 0.125, 1e-6, "linear 0.375")
+	assertNear(t, lin.eval(0.75), 0.25, 1e-6, "linear 0.75")
+	assertNear(t, lin.eval(0.875), 0.625, 1e-6, "linear 0.875")
+	assertNear(t, lin.eval(1.0), 1.0, 1e-6, "linear 1")
+
+	linFlat, err := parseCSSEasing("linear(0, 0.5 25% 75%, 1)")
+	if err != nil {
+		t.Fatalf("linear plateau failed: %v", err)
+	}
+	assertNear(t, linFlat.eval(0.5), 0.5, 1e-6, "linear plateau mid")
+
+	linClamp, err := parseCSSEasing("linear(0, 0.5 60%, 0.8 40%, 1)")
+	if err != nil {
+		t.Fatalf("linear descending clamp failed: %v", err)
+	}
+	assertNear(t, linClamp.eval(0.6), 0.8, 1e-6, "linear clamped jump")
+
+	if _, err := parseCSSEasing("linear(0.5)"); err == nil {
+		t.Error("linear() with 1 stop should fail")
+	}
+	if _, err := parseCSSEasing("linear()"); err == nil {
+		t.Error("empty linear() should fail")
 	}
 
 	// SMIL keySplines

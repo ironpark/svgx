@@ -102,7 +102,7 @@ func (r *binaryReader) dictStr(dict []string) string {
 	return dict[idx-1]
 }
 
-func (r *binaryReader) attrs() []xml.Attr {
+func (r *binaryReader) attrs(dictAttrs []string, attrNS uint64) []xml.Attr {
 	n := r.countFor(2)
 	if r.err != nil || n == 0 {
 		r.fail()
@@ -116,17 +116,17 @@ func (r *binaryReader) attrs() []xml.Attr {
 		}
 		var space, local string
 		switch {
-		case idx == v3AttrNamespaced:
+		case idx == attrNS:
 			space = r.dictStr(v3DictSpaces)
 			if r.err != nil || space == "" {
 				r.fail()
 				return nil
 			}
-			local = r.dictStr(v3DictAttrs)
+			local = r.dictStr(dictAttrs)
 		case idx == 0:
 			local = r.str()
-		case idx <= uint64(len(v3DictAttrs)):
-			local = v3DictAttrs[idx-1]
+		case idx <= uint64(len(dictAttrs)):
+			local = dictAttrs[idx-1]
 		default:
 			r.fail()
 			return nil
@@ -172,10 +172,12 @@ func readBinary(data []byte) (*Document, error) {
 	switch {
 	case v == 0:
 		return nil, errBinary
-	case v > binaryVersionV3:
+	case v > binaryVersionV4:
 		return nil, fmt.Errorf("svgx: a document's binary form of version %d, newer than this reads", v)
+	case v == binaryVersionV4:
+		return readBinaryScene(r, v4DictTags, v4DictAttrs, v4AttrNamespaced)
 	case v == binaryVersionV3:
-		return readBinaryV3(r)
+		return readBinaryScene(r, v3DictTags, v3DictAttrs, v3AttrNamespaced)
 	default:
 		return readBinaryCompact(r, v)
 	}
@@ -255,7 +257,7 @@ func readBinaryCompact(r *binaryReader, v byte) (*Document, error) {
 	return s, nil
 }
 
-func readBinaryV3(r *binaryReader) (*Document, error) {
+func readBinaryScene(r *binaryReader, dictTags, dictAttrs []string, attrNS uint64) (*Document, error) {
 	flags := r.byte()
 	if r.err != nil || flags&^v3KnownFlags != 0 {
 		return nil, errBinary
@@ -380,7 +382,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 		if r.err != nil || eflags&^v3ElemKnownFlags != 0 {
 			return nil, errBinary
 		}
-		tag := r.dictStr(v3DictTags)
+		tag := r.dictStr(dictTags)
 		if r.err != nil || tag == "" {
 			return nil, errBinary
 		}
@@ -402,7 +404,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 
 		var attrs []xml.Attr
 		if eflags&v3ElemHasAttrs != 0 {
-			attrs = r.attrs()
+			attrs = r.attrs(dictAttrs, attrNS)
 			if r.err != nil {
 				return nil, errBinary
 			}
@@ -452,7 +454,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 			if r.err != nil || sflags&^v3SMILKnownFlags != 0 {
 				return nil, errBinary
 			}
-			tag := r.dictStr(v3DictTags)
+			tag := r.dictStr(dictTags)
 			if r.err != nil || !svganim.IsSMILTag(tag) {
 				return nil, errBinary
 			}
@@ -462,7 +464,7 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 			}
 			var attrs []xml.Attr
 			if sflags&v3SMILHasAttrs != 0 {
-				attrs = r.attrs()
+				attrs = r.attrs(dictAttrs, attrNS)
 				if r.err != nil {
 					return nil, errBinary
 				}

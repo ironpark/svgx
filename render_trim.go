@@ -43,7 +43,17 @@ func (tr trimSpec) classify() (mode trimMode, a, b float64) {
 	}
 	a = s + off
 	a -= math.Floor(a)
+	if a >= 1-1e-9 {
+		// Suppress floating-point dust just below 1 so open paths do not emit
+		// a phantom round-capped dot at the end before wrapping to 0.
+		a = 0
+	}
 	b = a + span
+	if b > 1 && b-1 <= 1e-9 {
+		// Suppress floating-point wrap dust (e.g. 0.1+1.8-1+0.1 = 1+2e-16) so
+		// open paths do not emit a phantom round-capped dot at the start.
+		b = 1
+	}
 	return trimCut, a, b
 }
 
@@ -58,8 +68,8 @@ func emitTrimmedStroke(lt *lengthTable, a, b float64, m rasterx.Matrix2D, r *ras
 	tf := func(x, y float64) fixed.Point26_6 {
 		px, py := m.Transform(x, y)
 		return fixed.Point26_6{
-			X: fixed.Int26_6(px * 64),
-			Y: fixed.Int26_6(py * 64),
+			X: fixed.Int26_6(math.Round(px * 64)),
+			Y: fixed.Int26_6(math.Round(py * 64)),
 		}
 	}
 	emitSeg := func(kind arcSegKind, pts [8]float64) {

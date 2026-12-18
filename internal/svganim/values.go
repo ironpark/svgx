@@ -760,21 +760,21 @@ func parseDasharray(s string) (Value, error) {
 		return Value{Kind: ValKeyword, Keyword: "none", Raw: s}, nil
 	}
 	list := make([]float64, 0, len(parts))
-	for _, p := range parts {
+	var units []UnitKind
+	for i, p := range parts {
 		n, unit, err := parseLength(p)
 		if err != nil || n < 0 {
 			return Value{}, errors.New("invalid stroke-dasharray value: " + p)
 		}
 		if unit == UnitPct || unit == UnitEm || unit == UnitRem {
-			// Accept percentages/em as numeric values only if unitless/px/legacy;
-			// wait: if % appears, treat as unsupported or numeric? Let's reject unsupported % in dasharray?
-			// Actually keeping numeric value or resolving isn't possible without per-entry unit;
-			// return error for %/em/rem so lenient animation drops cleanly, or accept px/none.
-			return Value{}, errors.New("unsupported unit in stroke-dasharray: " + p)
+			if units == nil {
+				units = make([]UnitKind, len(parts))
+			}
+			units[i] = unit
 		}
 		list = append(list, n)
 	}
-	return Value{Kind: ValNumberList, List: list, Raw: s}, nil
+	return Value{Kind: ValNumberList, List: list, ListUnits: units, Raw: s}, nil
 }
 
 func parsePoints(s string) (Value, error) {
@@ -1482,7 +1482,7 @@ func interpolateValues(a, b Value, t float64, p PropID, isCSS bool, ctx *EvalCtx
 
 	case a.Kind == ValNumberList && b.Kind == ValNumberList:
 		if p == PropStrokeDasharray {
-			return interpolateDasharray(a, b, t)
+			return interpolateDasharray(a, b, t, ctx)
 		}
 		if len(a.List) == len(b.List) && len(a.List) > 0 {
 			out := make([]float64, len(a.List))
@@ -1589,7 +1589,32 @@ func lcmInt(a, b int) int {
 	return (a / gcdInt(a, b)) * b
 }
 
-func interpolateDasharray(a, b Value, t float64) Value {
+func resolveListElemUnit(val float64, unit UnitKind, ctx *EvalCtx) float64 {
+	switch unit {
+	case UnitPct:
+		if ctx == nil {
+			return val
+		}
+		w, h := ctx.Viewport.W, ctx.Viewport.H
+		if w > 0 && h > 0 {
+			diag := math.Sqrt((float64(w*w) + float64(h*h)) / 2)
+			return val * diag / 100
+		}
+		return val
+	case UnitEm:
+		fs := 16.0
+		if ctx != nil && ctx.FontSize > 0 {
+			fs = ctx.FontSize
+		}
+		return val * fs
+	case UnitRem:
+		return val * 16
+	default:
+		return val
+	}
+}
+
+func interpolateDasharray(a, b Value, t float64, ctx *EvalCtx) Value {
 	na, nb := len(a.List), len(b.List)
 	if na == 0 || nb == 0 {
 		if t < 0.5 {
@@ -1606,7 +1631,15 @@ func interpolateDasharray(a, b Value, t float64) Value {
 	}
 	out := make([]float64, n)
 	for i := range n {
-		v := lerp(a.List[i%na], b.List[i%nb], t)
+		ia, ib := i%na, i%nb
+		va, vb := a.List[ia], b.List[ib]
+		if ia < len(a.ListUnits) {
+			va = resolveListElemUnit(va, a.ListUnits[ia], ctx)
+		}
+		if ib < len(b.ListUnits) {
+			vb = resolveListElemUnit(vb, b.ListUnits[ib], ctx)
+		}
+		v := lerp(va, vb, t)
 		if v < 0 {
 			v = 0
 		}

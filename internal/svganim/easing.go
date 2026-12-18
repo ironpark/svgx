@@ -16,6 +16,7 @@ const (
 	easeLinear easingKind = iota
 	easeCubicBezier
 	easeSteps
+	easeLinearStops
 )
 
 type stepPos uint8
@@ -27,12 +28,18 @@ const (
 	stepJumpBoth
 )
 
+type linearStop struct {
+	input  float64
+	output float64
+}
+
 type easing struct {
 	kind    easingKind
 	x1, y1  float64
 	x2, y2  float64
 	steps   int
 	stepPos stepPos
+	stops   []linearStop
 }
 
 var (
@@ -125,7 +132,7 @@ func parseCSSEasing(raw string) (easing, error) {
 		return easing{kind: easeSteps, steps: n, stepPos: pos}, nil
 
 	case "linear":
-		return easing{}, errors.New("unsupported CSS linear() easing")
+		return parseLinearEasing(inner)
 
 	default:
 		return easing{}, errors.New("unknown easing function: " + fn)
@@ -176,9 +183,123 @@ func (e easing) eval(t float64) float64 {
 		return e.evalSteps(t)
 	case easeCubicBezier:
 		return e.evalCubicBezier(t)
+	case easeLinearStops:
+		return e.evalLinearStops(t)
 	default:
 		return t
 	}
+}
+
+// parseLinearEasing parses a CSS Easing Level 2 linear() stop list:
+// e.g. linear(0, 0.25 75%, 1) or linear(0, 0.5 25% 75%, 1).
+func parseLinearEasing(inner string) (easing, error) {
+	if inner == "" {
+		return easing{}, errors.New("linear() requires at least 2 stops")
+	}
+	parts := strings.Split(inner, ",")
+	stops := make([]linearStop, 0, len(parts))
+	hasInput := make([]bool, 0, len(parts))
+	for _, raw := range parts {
+		fields := strings.Fields(raw)
+		if len(fields) < 1 || len(fields) > 3 {
+			return easing{}, errors.New("invalid linear() stop: " + raw)
+		}
+		out, err := strconv.ParseFloat(fields[0], 64)
+		if err != nil || math.IsNaN(out) || math.IsInf(out, 0) {
+			return easing{}, errors.New("invalid linear() output value: " + fields[0])
+		}
+		if len(fields) == 1 {
+			stops = append(stops, linearStop{output: out})
+			hasInput = append(hasInput, false)
+			continue
+		}
+		for _, pctStr := range fields[1:] {
+			if !strings.HasSuffix(pctStr, "%") {
+				return easing{}, errors.New("invalid linear() stop position: " + pctStr)
+			}
+			pct, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(pctStr, "%")), 64)
+			if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) {
+				return easing{}, errors.New("invalid linear() stop position: " + pctStr)
+			}
+			stops = append(stops, linearStop{input: pct / 100.0, output: out})
+			hasInput = append(hasInput, true)
+		}
+	}
+	if len(stops) < 2 {
+		return easing{}, errors.New("linear() requires at least 2 stops")
+	}
+	if !hasInput[0] {
+		stops[0].input = 0
+		hasInput[0] = true
+	}
+	if !hasInput[len(stops)-1] {
+		stops[len(stops)-1].input = 1
+		hasInput[len(stops)-1] = true
+	}
+	// Make input positions monotonically non-decreasing (running max).
+	largest := stops[0].input
+	for i := range stops {
+		if hasInput[i] {
+			if stops[i].input < largest {
+				stops[i].input = largest
+			} else {
+				largest = stops[i].input
+			}
+		}
+	}
+	// Linearly fill missing intermediate stop positions.
+	i := 0
+	for i < len(stops)-1 {
+		if !hasInput[i+1] {
+			j := i + 1
+			for j < len(stops) && !hasInput[j] {
+				j++
+			}
+			startIn, endIn := stops[i].input, stops[j].input
+			span := float64(j - i)
+			for k := i + 1; k < j; k++ {
+				stops[k].input = startIn + (endIn-startIn)*(float64(k-i)/span)
+			}
+			i = j
+		} else {
+			i++
+		}
+	}
+	return easing{kind: easeLinearStops, stops: stops}, nil
+}
+
+func (e easing) evalLinearStops(t float64) float64 {
+	stops := e.stops
+	n := len(stops)
+	if n == 0 {
+		return t
+	}
+	if n == 1 {
+		return stops[0].output
+	}
+	if t < stops[0].input {
+		if dx := stops[1].input - stops[0].input; dx > 1e-12 {
+			return stops[0].output + (t-stops[0].input)*(stops[1].output-stops[0].output)/dx
+		}
+		return stops[0].output
+	}
+	if t >= stops[n-1].input {
+		if dx := stops[n-1].input - stops[n-2].input; dx > 1e-12 {
+			return stops[n-1].output + (t-stops[n-1].input)*(stops[n-1].output-stops[n-2].output)/dx
+		}
+		return stops[n-1].output
+	}
+	for i := 0; i < n-1; i++ {
+		a, b := stops[i], stops[i+1]
+		if t >= a.input && t < b.input {
+			dx := b.input - a.input
+			if dx <= 1e-12 {
+				return b.output
+			}
+			return a.output + (b.output-a.output)*((t-a.input)/dx)
+		}
+	}
+	return stops[n-1].output
 }
 
 func (e easing) evalSteps(t float64) float64 {

@@ -38,7 +38,9 @@ type parsedMarker struct {
 	w, h        float64
 	viewBox     Rect
 	hasViewBox  bool
+	aspect      preserveAspectRatio
 	sx, sy      float64
+	tx, ty      float64
 	strokeUnits bool
 	orientKind  markerOrientKind
 	angleRad    float64
@@ -46,13 +48,12 @@ type parsedMarker struct {
 
 func (pm *parsedMarker) recomputeScale() {
 	if pm.hasViewBox && pm.viewBox.W > 0 && pm.viewBox.H > 0 {
-		// Meet: the box's shape kept, its larger side filling the marker.
-		// refX and refY are already in the marker's viewBox coordinate system (SVG 1.1 §11.6.2).
-		s := min(pm.w/pm.viewBox.W, pm.h/pm.viewBox.H)
-		pm.sx, pm.sy = s, s
-	} else {
-		pm.sx, pm.sy = 1.0, 1.0
+		if sx, sy, tx, ty, ok := pm.aspect.params(pm.viewBox, pm.w, pm.h); ok {
+			pm.sx, pm.sy, pm.tx, pm.ty = sx, sy, tx, ty
+			return
+		}
 	}
+	pm.sx, pm.sy, pm.tx, pm.ty = 1.0, 1.0, 0.0, 0.0
 }
 
 func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
@@ -60,6 +61,7 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 	orient, strokeUnits := "0", true
 	var box [4]float64
 	boxN := 0
+	var aspect preserveAspectRatio
 	for _, a := range attrs {
 		switch a.Name.Local {
 		case "refX":
@@ -74,6 +76,10 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 			orient = strings.TrimSpace(a.Value)
 		case "markerUnits":
 			strokeUnits = a.Value != "userSpaceOnUse"
+		case "preserveAspectRatio":
+			if par, ok := parsePreserveAspectRatio(a.Value); ok {
+				aspect = par
+			}
 		case "viewBox":
 			boxN = 0
 			for _, f := range splitOnCommaOrSpace(a.Value) {
@@ -93,6 +99,7 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 		h:           h,
 		viewBox:     Rect{X: box[0], Y: box[1], W: box[2], H: box[3]},
 		hasViewBox:  boxN == 4,
+		aspect:      aspect,
 		strokeUnits: strokeUnits,
 	}
 	pm.recomputeScale()

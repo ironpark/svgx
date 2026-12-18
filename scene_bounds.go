@@ -111,7 +111,11 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		if ctx.aborted {
 			return svganim.Rect{}, false
 		}
-		m := rasterx.Identity.Translate(e.geom.x, e.geom.y).Mult(tm)
+		m := rasterx.Identity.Translate(e.geom.x, e.geom.y)
+		if sc.elems[target].tag == "symbol" {
+			m = m.Mult(symbolFitMatrix(sc, e, &sc.elems[target]))
+		}
+		m = m.Mult(tm)
 		minX, minY, maxX, maxY, ok := sc.subtreeBounds(target, m, stack, depth, true, ctx)
 		if ctx.aborted || !ok {
 			return svganim.Rect{}, false
@@ -119,17 +123,19 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
 	}
 	if e.tag == "text" {
-		if plain, ok := sc.isSimplePlainText(e); ok {
-			ts := sc.staticTextStyle(eid)
+		ts := sc.staticTextStyle(eid)
+		if plain, ok := sc.isSimplePlainText(e, ts.preserveSpace); ok {
 			x, _ := textAttrNum(e.attrs, "x")
 			y, _ := textAttrNum(e.attrs, "y")
 			dx, _ := textAttrNum(e.attrs, "dx")
 			dy, _ := textAttrNum(e.attrs, "dy")
 			tl, _ := textAttrNum(e.attrs, "textLength")
 			key := textCacheKey{
-				x: x + dx, y: y + dy, textLength: tl,
+				x: x + dx, y: y + dy, textLength: tl, stretchGlyphs: textStretchGlyphs(e.attrs),
 				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
-				anchor: ts.anchor, bold: ts.bold, mono: ts.mono,
+				anchor: ts.anchor, baseline: ts.baseline, decoration: ts.decoration,
+				bold: ts.bold, italic: ts.italic, mono: ts.mono, serif: ts.serif,
+				preserveSpace: ts.preserveSpace,
 			}
 			p := sc.cachedSimpleTextPath(e, plain, key)
 			minX, minY, maxX, maxY, ok := pathBoundsTransformed(p, rasterx.Identity)
@@ -232,21 +238,27 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 		if ctx.aborted {
 			return 0, 0, 0, 0, false
 		}
-		tm := m.Translate(e.geom.x, e.geom.y).Mult(lm)
+		tm := m.Translate(e.geom.x, e.geom.y)
+		if sc.elems[target].tag == "symbol" {
+			tm = tm.Mult(symbolFitMatrix(sc, e, &sc.elems[target]))
+		}
+		tm = tm.Mult(lm)
 		return sc.subtreeBounds(target, tm, stack, depth, true, ctx)
 	}
 	if e.tag == "text" {
-		if plain, ok := sc.isSimplePlainText(e); ok {
-			ts := sc.staticTextStyle(eid)
+		ts := sc.staticTextStyle(eid)
+		if plain, ok := sc.isSimplePlainText(e, ts.preserveSpace); ok {
 			x, _ := textAttrNum(e.attrs, "x")
 			y, _ := textAttrNum(e.attrs, "y")
 			dx, _ := textAttrNum(e.attrs, "dx")
 			dy, _ := textAttrNum(e.attrs, "dy")
 			tl, _ := textAttrNum(e.attrs, "textLength")
 			key := textCacheKey{
-				x: x + dx, y: y + dy, textLength: tl,
+				x: x + dx, y: y + dy, textLength: tl, stretchGlyphs: textStretchGlyphs(e.attrs),
 				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
-				anchor: ts.anchor, bold: ts.bold, mono: ts.mono,
+				anchor: ts.anchor, baseline: ts.baseline, decoration: ts.decoration,
+				bold: ts.bold, italic: ts.italic, mono: ts.mono, serif: ts.serif,
+				preserveSpace: ts.preserveSpace,
 			}
 			p := sc.cachedSimpleTextPath(e, plain, key)
 			return pathBoundsTransformed(p, m)

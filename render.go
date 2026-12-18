@@ -200,7 +200,7 @@ func (s *Document) staticFrame() (*frame, error) {
 }
 
 func (s *Document) drawWithPainter(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, opts *evalOptions) error {
-	if s.scene == nil || !(opts.animate && s.Animated()) && !opts.overrides.hasAny() {
+	if s.scene == nil || !(opts.animate && s.Animated()) && !opts.overrides.hasAny() && len(opts.vars) == 0 {
 		static, err := s.staticFrame()
 		if static != nil {
 			renderFrame(p, static, opacity, t, opts.currentColor)

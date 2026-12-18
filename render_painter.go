@@ -78,6 +78,7 @@ type painter struct {
 	// for the duration of a single renderFrame call.
 	patPainter *painter
 	patTiles   map[patTileKey]*image.RGBA
+	patSpan    patternSpanPainter
 }
 
 // newPainter returns a painter of a width by height mask, placed at targ
@@ -114,7 +115,7 @@ func (p *painter) release() {
 	if len(p.gradTables) > 256 {
 		p.gradTables = nil
 	}
-	const maxRetainedDrawnBytes = 4 * 1024 * 1024
+	const maxRetainedDrawnBytes = 8 * 1024 * 1024
 	if p.drawn != nil && cap(p.drawn.Pix) > maxRetainedDrawnBytes {
 		p.drawn = nil
 	}

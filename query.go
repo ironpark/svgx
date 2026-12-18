@@ -94,6 +94,34 @@ func (d *Document) Timeline() Timeline {
 	return Timeline(as.Timeline())
 }
 
+// Diagnostic records a non-fatal warning emitted for an unsupported or
+// malformed CSS or SMIL construct encountered while parsing a Document.
+type Diagnostic struct {
+	// NodeID is the ID of the element associated with the diagnostic, or empty
+	// when the diagnostic applies to the stylesheet or document as a whole.
+	NodeID string
+	// Message describes the unsupported or malformed construct.
+	Message string
+}
+
+// Diagnostics returns non-fatal warnings emitted while parsing CSS stylesheets
+// or SMIL animations in d as a fresh slice.
+func (d *Document) Diagnostics() []Diagnostic {
+	if d == nil || d.scene == nil || len(d.scene.diags) == 0 {
+		return nil
+	}
+	sc := d.scene
+	out := make([]Diagnostic, len(sc.diags))
+	for i, dg := range sc.diags {
+		var id string
+		if dg.Elem >= 0 && int(dg.Elem) < len(sc.elems) {
+			id = sc.elems[dg.Elem].id
+		}
+		out[i] = Diagnostic{NodeID: id, Message: dg.Message}
+	}
+	return out
+}
+
 // UsesCurrentColor reports whether d references the SVG currentColor keyword.
 func (d *Document) UsesCurrentColor() bool {
 	return d != nil && d.usesCurrentColor

@@ -24,6 +24,7 @@ const (
 	kindMarkerContent
 	kindPatternContent
 	kindGradient
+	kindSymbol
 	kindNonRendered
 )
 
@@ -54,6 +55,7 @@ type element struct {
 	lazy     atomic.Pointer[elemLazy]
 	parent   svganim.ElemID
 	kind     elemKind
+	hasVar   bool // true if any attr, matching CSS decl, or inline style uses var()
 }
 
 func (e *element) getLazy() *elemLazy {
@@ -118,6 +120,7 @@ type scene struct {
 	animSet      *svganim.AnimSet
 	stylesheet   *svganim.Stylesheet
 	diags        []svganim.Diag
+	gradHasVar   map[string]bool // gradient IDs whose <stop> uses var() or inherits one that does
 
 	// Raw stylesheet blocks and SMIL records retained for binary v3 serialization
 	// (nil / 0 allocs when absent).

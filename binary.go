@@ -23,6 +23,8 @@ import (
 //   - v3: full document IR supporting gradients, clipPath, mask, marker,
 //     isolated groups, forward <use>, CSS stylesheets, named nodes/bounds/overrides,
 //     and SMIL/CSS animations.
+//   - v4: v3 with extended static dictionaries covering <pattern>, <text>,
+//     <tspan>, <symbol>, #text, and typography/pattern attributes.
 //
 // The first byte is the version. A newer reader reads every older version;
 // an older reader refuses a newer one.
@@ -30,6 +32,7 @@ const (
 	binaryVersionV1 = 1
 	binaryVersionV2 = 2
 	binaryVersionV3 = 3
+	binaryVersionV4 = 4
 )
 
 // ErrNoBinaryForm is returned by MarshalBinary and AppendBinary when a
@@ -141,21 +144,41 @@ var v3DictSpaces = []string{
 	"xmlns",
 }
 
-// v3AttrNamespaced is the uvarint tag in appendAttrs/r.attrs marking an attribute
-// with a non-empty xml.Name.Space (followed by dict-coded Space, dict-coded Local, Value).
-// Keeping it at len(v3DictAttrs)+1 (< 128) keeps all unprefixed attribute indices
-// unchanged and zero-overhead.
-const v3AttrNamespaced = uint64(90)
+// v4 extends v3's static dictionaries with pattern, text, symbol, and typography
+// tokens while remaining strictly < 128 per entry so each token encodes as one byte.
+var v4DictTags = append(slices.Clone(v3DictTags),
+	"pattern", "text", "tspan", "symbol", "#text",
+)
+
+var v4DictAttrs = append(slices.Clone(v3DictAttrs),
+	"patternUnits", "patternContentUnits", "patternTransform",
+	"font-size", "font-family", "font-weight", "font-style",
+	"text-anchor", "dominant-baseline", "alignment-baseline",
+	"text-decoration", "letter-spacing", "textLength", "lengthAdjust",
+	"dx", "dy", "white-space", "space", "v",
+)
+
+// v3AttrNamespaced / v4AttrNamespaced are the uvarint tags in appendAttrs / r.attrs
+// marking an attribute with a non-empty xml.Name.Space.
+const (
+	v3AttrNamespaced = uint64(90)
+	v4AttrNamespaced = uint64(109)
+)
 
 var (
 	v3TagIndex   = makeDictIndex(v3DictTags)
 	v3AttrIndex  = makeDictIndex(v3DictAttrs)
+	v4TagIndex   = makeDictIndex(v4DictTags)
+	v4AttrIndex  = makeDictIndex(v4DictAttrs)
 	v3SpaceIndex = makeDictIndex(v3DictSpaces)
 )
 
 func init() {
 	if v3AttrNamespaced != uint64(len(v3DictAttrs)+1) {
 		panic("svgx: v3AttrNamespaced out of sync with v3DictAttrs")
+	}
+	if v4AttrNamespaced != uint64(len(v4DictAttrs)+1) {
+		panic("svgx: v4AttrNamespaced out of sync with v4DictAttrs")
 	}
 }
 
@@ -385,7 +408,56 @@ func (s *Document) appendBinaryV3(b []byte) ([]byte, error) {
 		return nil, ErrNoBinaryForm
 	}
 
-	b = append(b, binaryVersionV3, flags)
+	// Emit v4 only when the document uses tags/attrs in the extended v4 dictionary,
+	// preserving v3 wire compatibility for all older documents.
+	ver := byte(binaryVersionV3)
+	tagIdx := v3TagIndex
+	attrIdx := v3AttrIndex
+	attrNS := v3AttrNamespaced
+	needsV4 := false
+	for i := range sc.elems {
+		e := &sc.elems[i]
+		if _, inV3 := v3TagIndex[e.tag]; !inV3 {
+			if _, inV4 := v4TagIndex[e.tag]; inV4 {
+				needsV4 = true
+				break
+			}
+		}
+		for _, a := range e.attrs {
+			if _, inV3 := v3AttrIndex[a.Name.Local]; !inV3 {
+				if _, inV4 := v4AttrIndex[a.Name.Local]; inV4 {
+					needsV4 = true
+					break
+				}
+			}
+		}
+		if needsV4 {
+			break
+		}
+	}
+	if !needsV4 {
+		for _, sr := range smils {
+			for _, a := range sr.attrs {
+				if _, inV3 := v3AttrIndex[a.Name.Local]; !inV3 {
+					if _, inV4 := v4AttrIndex[a.Name.Local]; inV4 {
+						needsV4 = true
+						break
+					}
+				}
+			}
+			if needsV4 {
+				break
+			}
+		}
+	}
+	if needsV4 {
+		ver = binaryVersionV4
+		tagIdx = v4TagIndex
+		attrIdx = v4AttrIndex
+		attrNS = v4AttrNamespaced
+	}
+
+	b = append(b, ver, flags)
 	for _, v := range []float64{s.viewBox.X, s.viewBox.Y, s.viewBox.W, s.viewBox.H} {
 		b = appendFloat(b, v)
 	}
@@ -499,10 +571,10 @@ func (s *Document) appendBinaryV3(b []byte) ([]byte, error) {
 			eflags |= v3ElemHasPath
 		}
 		b = append(b, eflags)
-		b = appendDictStr(b, v3TagIndex, e.tag)
+		b = appendDictStr(b, tagIdx, e.tag)
 		b = binary.AppendUvarint(b, uint64(e.parent+1))
 		if eflags&v3ElemHasAttrs != 0 {
-			b = appendAttrs(b, validAttrs)
+			b = appendAttrsWithDict(b, validAttrs, attrIdx, attrNS)
 		}
 		if eflags&v3ElemHasPath != 0 {
 			b = appendPath(b, e.path)
@@ -537,10 +609,10 @@ func (s *Document) appendBinaryV3(b []byte) ([]byte, error) {
 				}
 			}
 			b = append(b, sflags)
-			b = appendDictStr(b, v3TagIndex, sr.tag)
+			b = appendDictStr(b, tagIdx, sr.tag)
 			b = binary.AppendUvarint(b, uint64(sr.parent+1))
 			if sflags&v3SMILHasAttrs != 0 {
-				b = appendAttrs(b, validAttrs)
+				b = appendAttrsWithDict(b, validAttrs, attrIdx, attrNS)
 			}
 		}
 	}
@@ -561,14 +633,14 @@ func appendDictStr(b []byte, idx map[string]uint64, s string) []byte {
 	return appendStr(b, s)
 }
 
-func appendAttrs(b []byte, attrs []xml.Attr) []byte {
+func appendAttrsWithDict(b []byte, attrs []xml.Attr, attrIdx map[string]uint64, attrNS uint64) []byte {
 	b = binary.AppendUvarint(b, uint64(len(attrs)))
 	for _, a := range attrs {
 		if a.Name.Space != "" {
-			b = binary.AppendUvarint(b, v3AttrNamespaced)
+			b = binary.AppendUvarint(b, attrNS)
 			b = appendDictStr(b, v3SpaceIndex, a.Name.Space)
 		}
-		b = appendDictStr(b, v3AttrIndex, a.Name.Local)
+		b = appendDictStr(b, attrIdx, a.Name.Local)
 		b = appendStr(b, a.Value)
 	}
 	return b

@@ -66,21 +66,23 @@ type clipScopeKey struct {
 }
 
 type frame struct {
-	items       []drawItem
-	clipItems   []drawItem
-	patItems    []drawItem
-	scopes      []clipScope
-	patterns    []patternScope
-	groups      []groupSpec
-	clipScopes  map[clipScopeKey]int32
-	patScopes   map[patternScopeKey]int32
-	ancPool     []svganim.ElemID
-	ancScratch  []svganim.ElemID
-	clipScratch []svganim.ElemID
-	patScratch  []svganim.ElemID
-	pathScratch rasterx.Path
-	dashScratch []float64
-	xfScratch   []svganim.TransformFn // transform lists an animation makes
+	items         []drawItem
+	clipItems     []drawItem
+	patItems      []drawItem
+	scopes        []clipScope
+	patterns      []patternScope
+	groups        []groupSpec
+	clipScopes    map[clipScopeKey]int32
+	patScopes     map[patternScopeKey]int32
+	gradOverrides map[string]*rasterx.Gradient
+	varScratch    map[string]string
+	ancPool       []svganim.ElemID
+	ancScratch    []svganim.ElemID
+	clipScratch   []svganim.ElemID
+	patScratch    []svganim.ElemID
+	pathScratch   rasterx.Path
+	dashScratch   []float64
+	xfScratch     []svganim.TransformFn // transform lists an animation makes
 
 	// ev, probe and layer live with the pooled frame so an evaluation
 	// does not allocate them; each is cleared once it is done, layer
@@ -102,6 +104,8 @@ func (f *frame) reset() {
 	f.groups = f.groups[:0]
 	clear(f.clipScopes)
 	clear(f.patScopes)
+	clear(f.gradOverrides)
+	clear(f.varScratch)
 	f.ancPool = f.ancPool[:0]
 	f.ancScratch = f.ancScratch[:0]
 	f.clipScratch = f.clipScratch[:0]
@@ -245,6 +249,12 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 
 	st := parent
 	sp := e.spec
+	if len(ev.opts.vars) > 0 && e.hasVar {
+		if ev.fr.varScratch == nil {
+			ev.fr.varScratch = make(map[string]string, len(ev.opts.vars)+4)
+		}
+		sp = resolveElementStylePatchWithVars(sc, eid, nil, ev.opts.vars, ev.fr.varScratch)
+	}
 
 	// Non-inherited local properties.
 	elemOpacity := 1.0
@@ -264,7 +274,7 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		}
 		if sp.bits&pbFill != 0 {
 			if ex != nil && ex.fillGradID != "" {
-				if g, ok := sc.grads[ex.fillGradID]; ok {
+				if g := ev.lookupGrad(ex.fillGradID); g != nil {
 					st.style.fillerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.fillerColor), gradID: ex.fillGradID}
 				}
 			} else if ex != nil && ex.fillPatID != "" {
@@ -275,7 +285,7 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		}
 		if sp.bits&pbStroke != 0 {
 			if ex != nil && ex.strokeGradID != "" {
-				if g, ok := sc.grads[ex.strokeGradID]; ok {
+				if g := ev.lookupGrad(ex.strokeGradID); g != nil {
 					st.style.linerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.linerColor), gradID: ex.strokeGradID}
 				}
 			} else if ex != nil && ex.strokePatID != "" {
@@ -351,14 +361,27 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 			if sp.bits&pbFontWeight != 0 {
 				st.text.bold = ex.fontBold
 			}
+			if sp.bits&pbFontStyle != 0 {
+				st.text.italic = ex.fontItalic
+			}
 			if sp.bits&pbFontFamily != 0 {
 				st.text.mono = ex.fontMono
+				st.text.serif = ex.fontSerif
 			}
 			if sp.bits&pbLetterSpacing != 0 {
 				st.text.letterSpacing = ex.letterSpacing
 			}
 			if sp.bits&pbTextAnchor != 0 {
 				st.text.anchor = ex.textAnchor
+			}
+			if sp.bits&pbDominantBaseline != 0 {
+				st.text.baseline = ex.baseline
+			}
+			if sp.bits&pbTextDecoration != 0 {
+				st.text.decoration = ex.decoration
+			}
+			if sp.bits&pbWhiteSpace != 0 {
+				st.text.preserveSpace = ex.preserveSpace
 			}
 		}
 		if sp.bits&pbClipPathInherit != 0 {
@@ -489,7 +512,7 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 
 	// Containers (<g>, <svg>, <use>) with opacity < 1 or a mask render into an
 	// isolated offscreen buffer and composite once onto the parent target.
-	isContainer := e.tag == "g" || e.tag == "svg" || geom.kind == geomUse
+	isContainer := e.tag == "g" || e.tag == "svg" || e.tag == "symbol" || geom.kind == geomUse
 	isolated := !ev.inClip && isContainer && (elemOpacity < 1 || mElem >= 0)
 
 	var grpIdx int32 = -1
@@ -550,6 +573,9 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 					if geom.x != 0 || geom.y != 0 {
 						useState.world = st.world.Translate(geom.x, geom.y)
 					}
+					if sc.elems[target].tag == "symbol" {
+						useState.world = useState.world.Mult(symbolFitMatrix(sc, e, &sc.elems[target]))
+					}
 					ev.evalElem(target, useState, true)
 				}
 			}
@@ -562,7 +588,7 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 
 	// 6b. Render <text> element (and its <tspan> children).
 	if e.tag == "text" {
-		ev.evalText(eid, e, st)
+		ev.evalText(eid, e, st, ov)
 		if isolated {
 			ev.closeIsolatedGroup(eid, grpIdx, grpBeginPos)
 		}
@@ -744,4 +770,86 @@ func (ev *evaluator) evalElementLocalBounds(eid svganim.ElemID, geom geometry, s
 		return svganim.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, true
 	}
 	return sc.elemLocalBounds(eid)
+}
+
+func (ev *evaluator) lookupGrad(id string) *rasterx.Gradient {
+	sc := ev.sc
+	g, ok := sc.grads[id]
+	if !ok || g == nil {
+		return nil
+	}
+	if len(ev.opts.vars) == 0 || !sc.gradHasVar[id] {
+		return g
+	}
+	if cached, ok := ev.fr.gradOverrides[id]; ok {
+		return cached
+	}
+	cp := *g
+	if len(g.Stops) > 0 {
+		cp.Stops = slices.Clone(g.Stops)
+		// Find the gradient element (or the first ancestor in its href chain that owns stops).
+		var gradElem svganim.ElemID = -1
+		for _, cand := range sc.byID[id] {
+			tag := sc.elems[cand].tag
+			if tag == "linearGradient" || tag == "radialGradient" {
+				gradElem = cand
+			}
+		}
+		if gradElem >= 0 {
+			var visited [8]svganim.ElemID
+			seen := append(visited[:0], gradElem)
+			stopOwner := gradElem
+			for {
+				hasStop := false
+				for _, cid := range sc.elems[stopOwner].children {
+					if sc.elems[cid].tag == "stop" {
+						hasStop = true
+						break
+					}
+				}
+				if hasStop {
+					break
+				}
+				href := elemHref(&sc.elems[stopOwner])
+				if !strings.HasPrefix(href, "#") {
+					stopOwner = -1
+					break
+				}
+				next := svganim.ElemID(-1)
+				for _, cand := range sc.byID[href[1:]] {
+					tag := sc.elems[cand].tag
+					if tag == "linearGradient" || tag == "radialGradient" {
+						next = cand
+					}
+				}
+				if next < 0 || slices.Contains(seen, next) {
+					stopOwner = -1
+					break
+				}
+				seen = append(seen, next)
+				stopOwner = next
+			}
+			if stopOwner >= 0 {
+				stopIdx := 0
+				for _, cid := range sc.elems[stopOwner].children {
+					if sc.elems[cid].tag != "stop" {
+						continue
+					}
+					if stopIdx >= len(cp.Stops) {
+						break
+					}
+					if ev.fr.varScratch == nil {
+						ev.fr.varScratch = make(map[string]string, len(ev.opts.vars)+4)
+					}
+					resolveStopDecls(sc, cid, &cp.Stops[stopIdx], nil, ev.opts.vars, ev.fr.varScratch)
+					stopIdx++
+				}
+			}
+		}
+	}
+	if ev.fr.gradOverrides == nil {
+		ev.fr.gradOverrides = make(map[string]*rasterx.Gradient, 4)
+	}
+	ev.fr.gradOverrides[id] = &cp
+	return &cp
 }

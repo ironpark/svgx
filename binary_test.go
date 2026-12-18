@@ -511,7 +511,7 @@ func TestUnmarshalBinaryRefusesWhatIsNotAForm(t *testing.T) {
 			if err := d.UnmarshalBinary(append(bytes.Clone(data), 0)); err == nil {
 				t.Error("a form with a byte after it read as a document")
 			}
-			for _, badVer := range []byte{0, 4, 0xff} {
+			for _, badVer := range []byte{0, 5, 0xff} {
 				newer := bytes.Clone(data)
 				newer[0] = badVer
 				if err := d.UnmarshalBinary(newer); err == nil {

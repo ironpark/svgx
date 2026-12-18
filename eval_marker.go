@@ -214,17 +214,17 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 			ev.err = ErrNestingDepth
 			return
 		}
-		oldAnc := ev.ancStack
+		oldAncLen := len(ev.ancStack)
 		ev.ancStack = append(ev.ancStack, mElem)
 		for _, cid := range def.children {
 			ev.evalElem(cid, mState, true)
 			if ev.err != nil {
-				ev.ancStack = oldAnc
+				ev.ancStack = ev.ancStack[:oldAncLen]
 				ev.depth--
 				return
 			}
 		}
-		ev.ancStack = oldAnc
+		ev.ancStack = ev.ancStack[:oldAncLen]
 		ev.depth--
 		if isolateMarker {
 			ev.closeIsolatedGroup(mElem, mGrpIdx, mGrpBegin)

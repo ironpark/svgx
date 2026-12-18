@@ -7,11 +7,11 @@ It combines a hardened, heavily extended SVG engine (originally forked from `srw
 ## Features
 
 - **Pure Go, minimal dependencies**: only depends on `golang.org/x/image` (no cgo, no GPU).
-- **SVG 1.1 subset**: paths (including compact arc flags), basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `<text>` / `<tspan>` (glyph outlines with CSS font styling, `text-anchor`, `letter-spacing`, `textLength`), groups, `<defs>`, forward-referenced `<use>`, transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread), `<pattern>` paint servers (`userSpaceOnUse` and `objectBoundingBox`, `patternTransform`, `viewBox`, `href` inheritance), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, CSS stylesheets (including `:root`, CSS custom properties / `var()`, and attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags).
-- **SMIL & CSS animations**: `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, CSS `@keyframes`, animated `href` / `xlink:href` on `<use>`, animated `<marker>` references and placement attributes (`refX`, `refY`, `markerWidth`, `markerHeight`, `orient`, `markerUnits`, `viewBox`), and timeline queries (`Animated`, `Timeline`, `NextChange`).
-- **Programmatic overrides**: override transforms (`Translate`, `Rotate`, `Scale`, `Skew`, `Pivot`, `Matrix`), paint (`Fill`, `Stroke`, `Color`, `currentColor`), opacity, visibility, stroke dashes, and normalized arc-length stroke trimming (`Trim`) by element ID without mutating the parsed `Document`.
+- **SVG 1.1 subset**: paths (including compact arc flags), basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `<text>` / `<tspan>` (glyph outlines with CSS font styling, custom `FontSet` registration and optional OS-fallback disabling, `italic`/`oblique`, `text-anchor`, `dominant-baseline`/`alignment-baseline`, `text-decoration`, `letter-spacing`, `textLength`/`lengthAdjust`, `x`/`y`/`dx`/`dy` lists, `xml:space="preserve"`/`white-space`), groups, `<defs>`, `<symbol>`, forward-referenced `<use>`, `preserveAspectRatio` (on `<svg>`, `<symbol>`, `<pattern>`, `<marker>`), transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread, `href`/`xlink:href` template inheritance, `<stop style>` and CSS rules with `var()`), `<pattern>` paint servers (`userSpaceOnUse` and `objectBoundingBox`, `patternTransform`, `viewBox`, `href` inheritance, bilinear sampling under rotation/scaling), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, CSS stylesheets (including `:root`, CSS custom properties / `var()`, and attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags), and non-fatal `Document.Diagnostics()`.
+- **SMIL & CSS animations**: `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, CSS `@keyframes`, CSS `linear()` easing, `%`/`em`/`rem` units in animated `stroke-dasharray`, animated `href` / `xlink:href` on `<use>`, animated `<marker>` references and placement attributes (`refX`, `refY`, `markerWidth`, `markerHeight`, `orient`, `markerUnits`, `viewBox`), and timeline queries (`Animated`, `Timeline`, `NextChange`).
+- **Programmatic overrides**: override transforms (`Translate`, `Rotate`, `Scale`, `Skew`, `Pivot`, `Matrix`), paint (`Fill`, `Stroke`, `Color`, `currentColor`), opacity, visibility, stroke dashes, normalized arc-length stroke trimming (`Trim`), and `<text>` content (`Text`) by element ID, plus runtime CSS custom property overrides via `DrawOptions.Vars`, without mutating the parsed `Document`.
 - **Concurrency & pooling**: `*Document` is immutable and goroutine-safe (`Draw`); stateful `*Renderer` reuses scratch buffers for per-frame rendering.
-- **Binary document cache**: `Document.MarshalBinary` / `UnmarshalBinary` encodes parsed documents into a compact versioned binary format to skip XML parsing at startup (v1/v2 compact path encoding for static plain-color / `currentColor` icons; v3 full-document encoding covering gradients, clips, masks, markers, isolated groups, forward `<use>`, CSS stylesheets, named nodes, and SMIL/CSS animations; backwards compatible with v1/v2).
+- **Binary document cache**: `Document.MarshalBinary` / `UnmarshalBinary` encodes parsed documents into a compact versioned binary format to skip XML parsing at startup (v1/v2 compact path encoding for static plain-color / `currentColor` icons; v3/v4 full-document encoding covering gradients, clips, masks, markers, isolated groups, forward `<use>`, CSS stylesheets, named nodes, SMIL/CSS animations, and extended v4 dictionaries for `<pattern>`, `<text>`, `<tspan>`, `<symbol>`, and typography attributes; backwards compatible with v1/v2/v3).
 - **Cross-architecture deterministic output**: avoids fused multiply-add (FMA) drift across `amd64`, `arm64`, and `wasm` so pixel output is bit-for-bit identical everywhere.
 - **Untrusted input hardening**: enforces nesting depth (`ErrNestingDepth`), expansion budgets (`ErrExpansionLimit`), and bounded dash generation with duty-cycle fallback. The limits default to `DefaultMaxNestingDepth` / `DefaultMaxExpandedElements` and can be set per document with `ParseWithOptions`. `Draw` returns a limit error without modifying the destination image.
 
@@ -19,6 +19,14 @@ It combines a hardened, heavily extended SVG engine (originally forked from `srw
 
 ```sh
 go get github.com/ironpark/svgx
+```
+
+### SIMD acceleration (optional)
+
+On Go 1.27+ with `amd64` (AVX2) or `arm64` (NEON), building with `GOEXPERIMENT=simd` enables bit-exact SIMD rasterization kernels (~2.1–2.2× faster on large solid and gradient fills on ARM64 NEON):
+
+```sh
+GOEXPERIMENT=simd go build ./...
 ```
 
 ## Usage
@@ -101,11 +109,11 @@ if err := restored.UnmarshalBinary(data); err != nil { // reads v1, v2, and v3
 - a style value it cannot read (`fill="notacolor"`, `opacity="abc"`, `transform="bogus(1)"`), on any element it knows, whether that element is drawn or only kept in `<defs>`;
 - a `fill` or `stroke` naming a paint server the document does not have. One defined further down the document is found.
 
+Malformed path data (`d="..."`) is parsed gracefully up to the invalid segment rather than failing `Parse`.
+
 Notable unsupported features include:
 
-- `<filter>`, `<image>`, `<symbol>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
-- Gradient templating via `href` / `xlink:href` on `<linearGradient>` / `<radialGradient>`
-- `preserveAspectRatio`
+- `<filter>`, `<image>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
 
 ## License
 

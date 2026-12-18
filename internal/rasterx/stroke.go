@@ -636,6 +636,16 @@ func (r *Stroker) lineF(b fixed.Point26_6) {
 	r.ln = bnorm
 }
 
+// Clear resets the stroker path state and underlying filler/scanner.
+func (r *Stroker) Clear() {
+	r.firstP = C2Point{}
+	r.trailPoint = C2Point{}
+	r.leadPoint = C2Point{}
+	r.ln = fixed.Point26_6{}
+	r.inStroke = false
+	r.Filler.Clear()
+}
+
 // Start iniitates a stroked path
 func (r *Stroker) Start(a fixed.Point26_6) {
 	r.inStroke = false
