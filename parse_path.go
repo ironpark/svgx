@@ -94,6 +94,96 @@ func (c *pathParser) readPoints(dataPoints string) error {
 	return nil
 }
 
+// readArcPoints parses elliptical arc arguments (7 values per arc: rx, ry,
+// x-axis-rotation, large-arc-flag, sweep-flag, x, y) according to the SVG 1.1 /
+// SVG 2 path data grammar, where the two flags are single '0' or '1' digits
+// that need not be separated from each other or from following coordinates
+// (e.g. "a2 2 0 01-2-2", "a2 2 0 002-2", "a.977.977 0 00-.275-.082").
+func (c *pathParser) readArcPoints(s string) error {
+	c.points = c.points[:0]
+	i, n := 0, len(s)
+	skipWSP := func() {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') {
+			i++
+		}
+	}
+	skipCommaWSP := func() {
+		skipWSP()
+		if i < n && s[i] == ',' {
+			i++
+			skipWSP()
+		}
+	}
+	readNum := func() (float64, error) {
+		start := i
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		digits := 0
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+			digits++
+		}
+		if i < n && s[i] == '.' {
+			i++
+			for i < n && s[i] >= '0' && s[i] <= '9' {
+				i++
+				digits++
+			}
+		}
+		if digits == 0 {
+			return 0, errParamMismatch
+		}
+		if i < n && (s[i] == 'e' || s[i] == 'E') {
+			expPos := i
+			i++
+			if i < n && (s[i] == '+' || s[i] == '-') {
+				i++
+			}
+			expDigits := 0
+			for i < n && s[i] >= '0' && s[i] <= '9' {
+				i++
+				expDigits++
+			}
+			if expDigits == 0 {
+				i = expPos
+			}
+		}
+		return parseFloat(s[start:i], 64)
+	}
+	readFlag := func() (float64, error) {
+		if i >= n || (s[i] != '0' && s[i] != '1') {
+			return 0, errParamMismatch
+		}
+		v := float64(s[i] - '0')
+		i++
+		return v, nil
+	}
+
+	for {
+		skipCommaWSP()
+		if i >= n {
+			return nil
+		}
+		for k := range 7 {
+			if k > 0 {
+				skipCommaWSP()
+			}
+			var v float64
+			var err error
+			if k == 3 || k == 4 {
+				v, err = readFlag()
+			} else {
+				v, err = readNum()
+			}
+			if err != nil {
+				return err
+			}
+			c.points = append(c.points, v)
+		}
+	}
+}
+
 // addArc adds a path of an arc element to the cursor path to the pathParser:
 // points are the arc's own seven, which a command of several arcs has after
 // those of the arcs before it.
@@ -194,12 +284,18 @@ func (c *pathParser) reflectControlCube() {
 // addSeg decodes an SVG seqment string into equivalent raster path commands saved
 // in the cursor's Path
 func (c *pathParser) addSeg(segString string) error {
+	k := segString[0]
 	// Parse the string describing the numeric points in SVG format
-	if err := c.readPoints(segString[1:]); err != nil {
-		return err
+	if k == 'a' || k == 'A' {
+		if err := c.readArcPoints(segString[1:]); err != nil {
+			return err
+		}
+	} else {
+		if err := c.readPoints(segString[1:]); err != nil {
+			return err
+		}
 	}
 	l := len(c.points)
-	k := segString[0]
 	var rel bool
 	switch k {
 	case 'z':

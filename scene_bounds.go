@@ -118,6 +118,28 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		}
 		return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
 	}
+	if e.tag == "text" {
+		if plain, ok := sc.isSimplePlainText(e); ok {
+			ts := sc.staticTextStyle(eid)
+			x, _ := textAttrNum(e.attrs, "x")
+			y, _ := textAttrNum(e.attrs, "y")
+			dx, _ := textAttrNum(e.attrs, "dx")
+			dy, _ := textAttrNum(e.attrs, "dy")
+			tl, _ := textAttrNum(e.attrs, "textLength")
+			key := textCacheKey{
+				x: x + dx, y: y + dy, textLength: tl,
+				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
+				anchor: ts.anchor, bold: ts.bold, mono: ts.mono,
+			}
+			p := sc.cachedSimpleTextPath(e, plain, key)
+			minX, minY, maxX, maxY, ok := pathBoundsTransformed(p, rasterx.Identity)
+			if !ok {
+				return svganim.Rect{}, false
+			}
+			return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
+		}
+		return svganim.Rect{}, false
+	}
 	if e.geom != nil && e.geom.kind != geomNone {
 		minX, minY, maxX, maxY, ok := pathBoundsTransformed(e.path, rasterx.Identity)
 		if !ok {
@@ -136,12 +158,12 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		}
 		c := &sc.elems[cid]
 		if c.kind == kindDefs || c.kind == kindClipContent || c.kind == kindMaskContent ||
-			c.kind == kindMarkerContent || c.kind == kindGradient || c.kind == kindNonRendered {
-			if e.kind != kindDefs && e.kind != kindClipContent && e.kind != kindMaskContent && e.kind != kindMarkerContent {
+			c.kind == kindMarkerContent || c.kind == kindPatternContent || c.kind == kindGradient || c.kind == kindNonRendered {
+			if e.kind != kindDefs && e.kind != kindClipContent && e.kind != kindMaskContent && e.kind != kindMarkerContent && e.kind != kindPatternContent {
 				continue
 			}
 		}
-		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" ||
+		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" ||
 			c.kind == kindGradient || c.kind == kindNonRendered {
 			continue
 		}
@@ -213,6 +235,24 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 		tm := m.Translate(e.geom.x, e.geom.y).Mult(lm)
 		return sc.subtreeBounds(target, tm, stack, depth, true, ctx)
 	}
+	if e.tag == "text" {
+		if plain, ok := sc.isSimplePlainText(e); ok {
+			ts := sc.staticTextStyle(eid)
+			x, _ := textAttrNum(e.attrs, "x")
+			y, _ := textAttrNum(e.attrs, "y")
+			dx, _ := textAttrNum(e.attrs, "dx")
+			dy, _ := textAttrNum(e.attrs, "dy")
+			tl, _ := textAttrNum(e.attrs, "textLength")
+			key := textCacheKey{
+				x: x + dx, y: y + dy, textLength: tl,
+				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
+				anchor: ts.anchor, bold: ts.bold, mono: ts.mono,
+			}
+			p := sc.cachedSimpleTextPath(e, plain, key)
+			return pathBoundsTransformed(p, m)
+		}
+		return 0, 0, 0, 0, false
+	}
 	if e.geom != nil && e.geom.kind != geomNone {
 		return pathBoundsTransformed(e.path, m)
 	}
@@ -224,7 +264,7 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 			return 0, 0, 0, 0, false
 		}
 		c := &sc.elems[cid]
-		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" ||
+		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" ||
 			c.kind == kindGradient || c.kind == kindNonRendered {
 			continue
 		}

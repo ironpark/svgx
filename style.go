@@ -32,15 +32,19 @@ type pathStyle struct {
 }
 
 // paint is a fill or a stroke as a style names it: a color, a gradient,
-// currentColor, or, with none set, none.
+// a pattern, currentColor, or, with none set, none.
 type paint struct {
 	color   color.Color
 	grad    *rasterx.Gradient
 	gradID  string
+	patID   string
+	patIdx  int32 // 1-based index into frame.patterns (0 means none)
 	current bool
 }
 
-func (p paint) none() bool { return !p.current && p.color == nil && p.grad == nil }
+func (p paint) none() bool {
+	return !p.current && p.color == nil && p.grad == nil && p.patID == "" && p.patIdx == 0
+}
 
 // currentColorSentinel is placed in rasterx.GradStop.StopColor for stops with
 // stop-color="currentColor". Its RGBA method falls back to opaque black.

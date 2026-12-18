@@ -68,12 +68,16 @@ type clipScopeKey struct {
 type frame struct {
 	items       []drawItem
 	clipItems   []drawItem
+	patItems    []drawItem
 	scopes      []clipScope
+	patterns    []patternScope
 	groups      []groupSpec
 	clipScopes  map[clipScopeKey]int32
+	patScopes   map[patternScopeKey]int32
 	ancPool     []svganim.ElemID
 	ancScratch  []svganim.ElemID
 	clipScratch []svganim.ElemID
+	patScratch  []svganim.ElemID
 	pathScratch rasterx.Path
 	dashScratch []float64
 	xfScratch   []svganim.TransformFn // transform lists an animation makes
@@ -91,12 +95,17 @@ func (f *frame) reset() {
 	f.items = f.items[:0]
 	clear(f.clipItems)
 	f.clipItems = f.clipItems[:0]
+	clear(f.patItems)
+	f.patItems = f.patItems[:0]
 	f.scopes = f.scopes[:0]
+	f.patterns = f.patterns[:0]
 	f.groups = f.groups[:0]
 	clear(f.clipScopes)
+	clear(f.patScopes)
 	f.ancPool = f.ancPool[:0]
 	f.ancScratch = f.ancScratch[:0]
 	f.clipScratch = f.clipScratch[:0]
+	f.patScratch = f.patScratch[:0]
 	f.pathScratch = f.pathScratch[:0]
 	f.dashScratch = f.dashScratch[:0]
 	f.xfScratch = f.xfScratch[:0]
@@ -105,6 +114,7 @@ func (f *frame) reset() {
 type evalState struct {
 	world           rasterx.Matrix2D
 	style           pathStyle
+	text            textStyle
 	accOpacity      float64
 	fillOpacity     float64
 	strokeOpacity   float64
@@ -123,6 +133,7 @@ func defaultEvalState(world rasterx.Matrix2D, rootColor color.Color, scope int32
 	return evalState{
 		world:         world,
 		style:         defaultStyle,
+		text:          defaultTextStyle,
 		accOpacity:    1.0,
 		fillOpacity:   1.0,
 		strokeOpacity: 1.0,
@@ -139,6 +150,7 @@ type evaluator struct {
 	destItems   *[]drawItem
 	ancStack    []svganim.ElemID
 	clipStack   []svganim.ElemID
+	patStack    []svganim.ElemID
 	depth       int
 	expanded    int
 	err         error
@@ -156,6 +168,7 @@ func (sc *scene) evaluate(fr *frame, opts *evalOptions) error {
 		destItems: &fr.items,
 		ancStack:  fr.ancScratch[:0],
 		clipStack: fr.clipScratch[:0],
+		patStack:  fr.patScratch[:0],
 	}
 	if opts != nil {
 		ev.opts = *opts
@@ -174,6 +187,7 @@ func (sc *scene) evaluate(fr *frame, opts *evalOptions) error {
 	err := ev.err
 	fr.ancScratch = ev.ancStack[:0]
 	fr.clipScratch = ev.clipStack[:0]
+	fr.patScratch = ev.patStack[:0]
 	*ev = evaluator{} // hold no scene, options or error in the pool
 	if err != nil {
 		fr.reset()
@@ -197,9 +211,12 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		}
 	} else {
 		if e.kind == kindGradient || e.kind == kindNonRendered ||
-			e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" {
+			e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" || e.tag == "pattern" || e.tag == "#text" || e.tag == "tspan" {
 			return
 		}
+	}
+	if e.tag == "#text" || e.tag == "tspan" {
+		return
 	}
 	ev.depth++
 	if ev.depth > ev.sc.doc.limits.depth {
@@ -250,6 +267,8 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 				if g, ok := sc.grads[ex.fillGradID]; ok {
 					st.style.fillerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.fillerColor), gradID: ex.fillGradID}
 				}
+			} else if ex != nil && ex.fillPatID != "" {
+				st.style.fillerColor = paint{patID: ex.fillPatID}
 			} else {
 				st.style.fillerColor = sp.fill
 			}
@@ -259,6 +278,8 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 				if g, ok := sc.grads[ex.strokeGradID]; ok {
 					st.style.linerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.linerColor), gradID: ex.strokeGradID}
 				}
+			} else if ex != nil && ex.strokePatID != "" {
+				st.style.linerColor = paint{patID: ex.strokePatID}
 			} else {
 				st.style.linerColor = sp.stroke
 			}
@@ -324,6 +345,21 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 			origin = ex.origin
 			hasOrigin = sp.bits&pbTransformOrigin != 0
 			tbox = ex.tbox
+			if sp.bits&pbFontSize != 0 {
+				st.text.fontSize = ex.fontSize
+			}
+			if sp.bits&pbFontWeight != 0 {
+				st.text.bold = ex.fontBold
+			}
+			if sp.bits&pbFontFamily != 0 {
+				st.text.mono = ex.fontMono
+			}
+			if sp.bits&pbLetterSpacing != 0 {
+				st.text.letterSpacing = ex.letterSpacing
+			}
+			if sp.bits&pbTextAnchor != 0 {
+				st.text.anchor = ex.textAnchor
+			}
 		}
 		if sp.bits&pbClipPathInherit != 0 {
 			clipID = parent.inheritedClipID
@@ -524,6 +560,15 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 		return
 	}
 
+	// 6b. Render <text> element (and its <tspan> children).
+	if e.tag == "text" {
+		ev.evalText(eid, e, st)
+		if isolated {
+			ev.closeIsolatedGroup(eid, grpIdx, grpBeginPos)
+		}
+		return
+	}
+
 	// 7. Emit shape drawItem (if this element has geometry).
 	if geom.kind != geomNone {
 		path := shapePath
@@ -573,6 +618,39 @@ func (ev *evaluator) evalElem(eid svganim.ElemID, parent evalState, forceRender 
 				itemStyle.fillOpacity = 1
 				itemStyle.useNonZeroWinding = st.style.nonZeroClip
 				itemTrim = trimSpec{}
+			} else {
+				// Resolve pattern paint references against this shape's fill bbox.
+				if itemStyle.fillerColor.patID != "" {
+					if patElem, ok := sc.patterns[itemStyle.fillerColor.patID]; ok {
+						if !hasElemBBox && sc.patternNeedsOBB(patElem) {
+							elemBBox, hasElemBBox = ev.evalElementLocalBounds(eid, geom, path, geomAnimated)
+						}
+						if idx := ev.pushPattern(patElem, elemBBox, hasElemBBox); idx >= 0 {
+							itemStyle.fillerColor.patIdx = idx + 1
+						} else {
+							itemStyle.fillerColor = paint{}
+						}
+					} else {
+						itemStyle.fillerColor = paint{}
+					}
+				}
+				if itemStyle.linerColor.patID != "" {
+					if patElem, ok := sc.patterns[itemStyle.linerColor.patID]; ok {
+						if !hasElemBBox && sc.patternNeedsOBB(patElem) {
+							elemBBox, hasElemBBox = ev.evalElementLocalBounds(eid, geom, path, geomAnimated)
+						}
+						if idx := ev.pushPattern(patElem, elemBBox, hasElemBBox); idx >= 0 {
+							itemStyle.linerColor.patIdx = idx + 1
+						} else {
+							itemStyle.linerColor = paint{}
+						}
+					} else {
+						itemStyle.linerColor = paint{}
+					}
+				}
+			}
+			if ev.err != nil {
+				return
 			}
 			ancStart := int32(len(ev.fr.ancPool))
 			ev.fr.ancPool = append(ev.fr.ancPool, ev.ancStack...)

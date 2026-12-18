@@ -28,7 +28,8 @@ type parser struct {
 	classes map[string][]svganim.Decl
 	// paints are the fill and stroke values that name a paint server not yet
 	// read, checked once the whole document has been.
-	paints []string
+	paints   []string
+	patterns map[string]bool
 }
 
 // checkStyle reports the first value among an element's presentation
@@ -75,14 +76,17 @@ func (c *parser) checkStyle(attrs []xml.Attr) error {
 // checkStyleValue reports whether the value v of the style property k can be
 // read. A property it does not know is none of its business.
 func (c *parser) checkStyleValue(k, v string) error {
+	if svganim.ContainsVar(v) {
+		return nil
+	}
 	switch k {
 	case "fill", "stroke":
 		if strings.EqualFold(v, "currentcolor") || strings.EqualFold(v, "inherit") {
 			return nil
 		}
-		if id := urlID(v); id != "" {
+		if id, _, ok := parseURLPaintRef(v); ok {
 			// The paint server may be further down the document.
-			if _, ok := c.doc.grads[id]; !ok {
+			if _, ok := c.doc.grads[id]; !ok && !c.patterns[id] {
 				c.paints = append(c.paints, v)
 			}
 			return nil
@@ -119,8 +123,23 @@ func (c *parser) checkStyleValue(k, v string) error {
 // document does not have, and has no color to fall back on.
 func (c *parser) checkPaints() error {
 	for _, v := range c.paints {
-		if _, ok := c.doc.grads[urlID(v)]; ok {
-			continue
+		id, fb, ok := parseURLPaintRef(v)
+		if ok {
+			if _, exists := c.doc.grads[id]; exists {
+				continue
+			}
+			if c.patterns[id] {
+				continue
+			}
+			// SVG 2 paint fallback: "url(#missing) #color" or "url(#missing) none".
+			if fb != "" {
+				if strings.EqualFold(fb, "currentcolor") || strings.EqualFold(fb, "inherit") {
+					continue
+				}
+				if _, err := parseColorFlexible(fb); err == nil {
+					continue
+				}
+			}
 		}
 		if _, err := parseColorFlexible(v); err != nil {
 			return err

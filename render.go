@@ -24,7 +24,9 @@ var framePool = sync.Pool{
 func renderFrame(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, rootColor color.Color) {
 	p.resetAlphaPool()
 	prevRoot := p.rootColor
+	prevFrame := p.frame
 	p.rootColor = rootColor
+	p.frame = fr
 	p.dasher.BeginDraw()
 	nScopes := len(fr.scopes)
 	if cap(p.scopeClips) < nScopes {
@@ -40,6 +42,8 @@ func renderFrame(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, roo
 		p.dasher.EndDraw()
 		p.currentColor = prevCC
 		p.rootColor = prevRoot
+		p.frame = prevFrame
+		clear(p.patTiles)
 		p.resetAlphaPool()
 		clear(clips) // let go of the masks
 	}()

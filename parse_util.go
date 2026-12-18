@@ -113,3 +113,21 @@ func urlID(v string) string {
 	}
 	return id
 }
+
+// parseURLPaintRef parses an SVG paint server reference "url(#id)" with an
+// optional SVG 2 fallback paint ("url(#id) #color" or "url(#id) none").
+func parseURLPaintRef(v string) (id, fallback string, ok bool) {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "url(") {
+		return "", "", false
+	}
+	end := strings.IndexByte(v, ')')
+	if end < 0 {
+		return "", "", false
+	}
+	ref, hasHash := strings.CutPrefix(strings.Trim(strings.TrimSpace(v[4:end]), `'"`), "#")
+	if !hasHash || ref == "" {
+		return "", "", false
+	}
+	return ref, strings.TrimSpace(v[end+1:]), true
+}

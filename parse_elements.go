@@ -17,6 +17,7 @@ var knownTags = map[string]bool{
 	"svg": true, "g": true, "use": true,
 	"line": true, "rect": true, "circle": true, "ellipse": true,
 	"polyline": true, "polygon": true, "path": true,
+	"text": true, "tspan": true,
 	"defs": true, "style": true, "title": true, "desc": true,
 	"linearGradient": true, "radialGradient": true, "stop": true,
 }

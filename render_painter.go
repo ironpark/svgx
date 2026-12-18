@@ -72,6 +72,12 @@ type painter struct {
 	scopeClips []clipResult
 	// regPath is the outline of the mask region being resolved.
 	regPath rasterx.Path
+	// frame is the active frame during renderFrame, for pattern tile lookup.
+	frame *frame
+	// patPainter rasterizes <pattern> tiles on demand; patTiles caches them
+	// for the duration of a single renderFrame call.
+	patPainter *painter
+	patTiles   map[patTileKey]*image.RGBA
 }
 
 // newPainter returns a painter of a width by height mask, placed at targ
@@ -93,6 +99,8 @@ func (p *painter) release() {
 	p.dasher.EndDraw()
 	p.currentColor = nil
 	p.rootColor = nil
+	p.frame = nil
+	clear(p.patTiles)
 	p.evalOpts = evalOptions{}
 	p.alphaUsed = 0
 	p.groupDepth = 0
@@ -133,6 +141,9 @@ func (p *painter) release() {
 	}
 	if p.clips != nil {
 		p.clips.release()
+	}
+	if p.patPainter != nil {
+		p.patPainter.release()
 	}
 	if p.union != nil {
 		p.union.Release()

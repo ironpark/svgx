@@ -27,7 +27,9 @@ func (sc *scene) validateLimits() error {
 	}
 	var ancStack []svganim.ElemID
 	var clipStack []svganim.ElemID
+	var patStack []svganim.ElemID
 	var seenClips map[limitClipKey]struct{}
+	var seenPats map[svganim.ElemID]struct{}
 	expanded := 0
 	markerDepth := 0
 	inClip := false
@@ -145,7 +147,7 @@ func (sc *scene) validateLimits() error {
 			}
 		} else {
 			if e.kind == kindGradient || e.kind == kindNonRendered ||
-				e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" {
+				e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" || e.tag == "pattern" {
 				return nil
 			}
 		}
@@ -207,6 +209,37 @@ func (sc *scene) validateLimits() error {
 				if err := walkClipDef(mElem, true, world, eid, depth); err != nil {
 					return err
 				}
+			}
+		}
+		if !inClip && e.spec != nil && e.spec.extra != nil {
+			for _, pid := range [2]string{e.spec.extra.fillPatID, e.spec.extra.strokePatID} {
+				if pid == "" {
+					continue
+				}
+				pElem, ok := sc.patterns[pid]
+				if !ok || slices.Contains(patStack, pElem) {
+					continue
+				}
+				if _, seen := seenPats[pElem]; seen {
+					continue
+				}
+				if seenPats == nil {
+					seenPats = make(map[svganim.ElemID]struct{}, 4)
+				}
+				seenPats[pElem] = struct{}{}
+				expanded++
+				if expanded > sc.doc.limits.expanded {
+					return ErrExpansionLimit
+				}
+				_, pChildren := sc.resolvePatternSpec(pElem)
+				patStack = append(patStack, pElem)
+				for _, cid := range pChildren {
+					if err := walk(cid, rasterx.Identity, [3]string{}, "", "", true, depth); err != nil {
+						patStack = patStack[:len(patStack)-1]
+						return err
+					}
+				}
+				patStack = patStack[:len(patStack)-1]
 			}
 		}
 

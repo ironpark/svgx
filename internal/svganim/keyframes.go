@@ -47,6 +47,7 @@ func (b *builderImpl) Compile(sv SceneView) (*AnimSet, *Stylesheet, []Diag) {
 	}
 	ssImpl.buildIndex()
 	sheet := &Stylesheet{impl: ssImpl}
+	buildCustomProps(sheet, ssImpl, sv)
 
 	// 2. Compile SMIL animations.
 	smilTracks, hasAnySMIL, smilDiags := compileSMIL(b.smil, sv)
@@ -176,6 +177,16 @@ func compileCSSAnimsForElem(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView,
 
 	var animDecls cssAnimDeclSet
 	for _, d := range decls {
+		if strings.HasPrefix(d.Name, "--") {
+			continue
+		}
+		if ContainsVar(d.Value) {
+			resolved, ok := ss.resolveVar(e, d.Value)
+			if !ok {
+				continue
+			}
+			d.Value = resolved
+		}
 		animDecls.applyDecl(d)
 	}
 	if len(animDecls.names) == 0 {
@@ -289,7 +300,7 @@ func compileCSSAnimsForElem(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView,
 		tm.resolveCSSTiming()
 
 		// Compile one track per animated property present in kfRule.
-		propTracks, propDiags := compileKeyframesForElement(e, kfRule, tm, defaultEase, docOrder)
+		propTracks, propDiags := compileKeyframesForElement(e, ss, kfRule, tm, defaultEase, docOrder)
 		diags = append(diags, propDiags...)
 		tracks = append(tracks, propTracks...)
 	}
@@ -297,7 +308,7 @@ func compileCSSAnimsForElem(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView,
 	return tracks, seenCSS, diags
 }
 
-func compileKeyframesForElement(e ElemID, kfRule *cssKeyframesRule, tm *trackTiming, defaultEase easing, docOrder *int) ([]*animTrack, []Diag) {
+func compileKeyframesForElement(e ElemID, ss *stylesheetImpl, kfRule *cssKeyframesRule, tm *trackTiming, defaultEase easing, docOrder *int) ([]*animTrack, []Diag) {
 	var diags []Diag
 
 	// Collect all animatable properties mentioned across stops in deterministic order.
@@ -309,10 +320,18 @@ func compileKeyframesForElement(e ElemID, kfRule *cssKeyframesRule, tm *trackTim
 		stopEase[si] = defaultEase
 		for _, d := range st.decls {
 			if d.Name == "animation-timing-function" || d.Name == "-webkit-animation-timing-function" {
-				if es, err := parseCSSEasing(d.Value); err == nil {
+				dv := d.Value
+				if ContainsVar(dv) {
+					res, ok := ss.resolveVar(e, dv)
+					if !ok {
+						continue
+					}
+					dv = res
+				}
+				if es, err := parseCSSEasing(dv); err == nil {
 					stopEase[si] = es
 				} else {
-					diags = append(diags, Diag{Elem: e, Message: "unsupported keyframe timing-function: " + d.Value})
+					diags = append(diags, Diag{Elem: e, Message: "unsupported keyframe timing-function: " + dv})
 				}
 				continue
 			}
@@ -336,7 +355,15 @@ func compileKeyframesForElement(e ElemID, kfRule *cssKeyframesRule, tm *trackTim
 				if propByNameImpl(d.Name) != p {
 					continue
 				}
-				val, err := parseValueImpl(p, d.Value, SyntaxCSS)
+				dv := d.Value
+				if ContainsVar(dv) {
+					res, ok := ss.resolveVar(e, dv)
+					if !ok {
+						continue
+					}
+					dv = res
+				}
+				val, err := parseValueImpl(p, dv, SyntaxCSS)
 				if err != nil {
 					diags = append(diags, Diag{
 						Elem:    e,

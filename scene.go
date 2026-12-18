@@ -22,6 +22,7 @@ const (
 	kindClipContent
 	kindMaskContent
 	kindMarkerContent
+	kindPatternContent
 	kindGradient
 	kindNonRendered
 )
@@ -35,6 +36,9 @@ type elemLazy struct {
 	boundsDone atomic.Bool
 	localBox   svganim.Rect
 	hasBounds  bool
+	textOnce   sync.Once
+	textKey    textCacheKey
+	textPath   rasterx.Path
 }
 
 type element struct {
@@ -98,20 +102,22 @@ type smilRecord struct {
 }
 
 type scene struct {
-	doc         *Document
-	elems       []element
-	roots       []svganim.ElemID
-	byID        map[string][]svganim.ElemID
-	idOrder     []string
-	clips       map[string]svganim.ElemID
-	clipSpecs   map[svganim.ElemID]parsedClipPath
-	maskSpecs   map[svganim.ElemID]parsedMask
-	markers     map[string]svganim.ElemID
-	markerSpecs map[svganim.ElemID]parsedMarker
-	grads       map[string]*rasterx.Gradient
-	animSet     *svganim.AnimSet
-	stylesheet  *svganim.Stylesheet
-	diags       []svganim.Diag
+	doc          *Document
+	elems        []element
+	roots        []svganim.ElemID
+	byID         map[string][]svganim.ElemID
+	idOrder      []string
+	clips        map[string]svganim.ElemID
+	clipSpecs    map[svganim.ElemID]parsedClipPath
+	maskSpecs    map[svganim.ElemID]parsedMask
+	markers      map[string]svganim.ElemID
+	markerSpecs  map[svganim.ElemID]parsedMarker
+	patterns     map[string]svganim.ElemID
+	patternSpecs map[svganim.ElemID]parsedPattern
+	grads        map[string]*rasterx.Gradient
+	animSet      *svganim.AnimSet
+	stylesheet   *svganim.Stylesheet
+	diags        []svganim.Diag
 
 	// Raw stylesheet blocks and SMIL records retained for binary v3 serialization
 	// (nil / 0 allocs when absent).

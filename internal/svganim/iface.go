@@ -276,6 +276,19 @@ func (s *Stylesheet) ClassDecls() map[string][]Decl {
 	return classDeclsImpl(s)
 }
 
+// HasCustomProps reports whether the document declares any CSS custom
+// properties (--*) or var() references.
+func (s *Stylesheet) HasCustomProps() bool {
+	return hasCustomPropsImpl(s)
+}
+
+// ResolveVar substitutes any CSS var(--name[, fallback]) expressions in val
+// using the inherited custom properties of element e. Returns ("", false) when
+// a variable is undefined without a fallback or forms a cycle.
+func (s *Stylesheet) ResolveVar(e ElemID, val string) (string, bool) {
+	return resolveVarImpl(s, e, val)
+}
+
 // AnimSet holds compiled immutable SMIL and CSS animations for a Document.
 type AnimSet struct {
 	impl any

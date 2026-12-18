@@ -334,6 +334,9 @@ func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemI
 }
 
 func matchCompound(c compoundSelector, sv SceneView, e ElemID) bool {
+	if c.root && sv.Parent(e) >= 0 {
+		return false
+	}
 	if c.tag != "" && !strings.EqualFold(sv.Tag(e), c.tag) {
 		return false
 	}

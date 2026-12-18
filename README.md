@@ -7,7 +7,7 @@ It combines a hardened, heavily extended SVG engine (originally forked from `srw
 ## Features
 
 - **Pure Go, minimal dependencies**: only depends on `golang.org/x/image` (no cgo, no GPU).
-- **SVG 1.1 subset**: paths, basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), groups, `<defs>`, forward-referenced `<use>`, transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, and CSS stylesheets (including attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags).
+- **SVG 1.1 subset**: paths (including compact arc flags), basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `<text>` / `<tspan>` (glyph outlines with CSS font styling, `text-anchor`, `letter-spacing`, `textLength`), groups, `<defs>`, forward-referenced `<use>`, transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread), `<pattern>` paint servers (`userSpaceOnUse` and `objectBoundingBox`, `patternTransform`, `viewBox`, `href` inheritance), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, CSS stylesheets (including `:root`, CSS custom properties / `var()`, and attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags).
 - **SMIL & CSS animations**: `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, CSS `@keyframes`, animated `href` / `xlink:href` on `<use>`, animated `<marker>` references and placement attributes (`refX`, `refY`, `markerWidth`, `markerHeight`, `orient`, `markerUnits`, `viewBox`), and timeline queries (`Animated`, `Timeline`, `NextChange`).
 - **Programmatic overrides**: override transforms (`Translate`, `Rotate`, `Scale`, `Skew`, `Pivot`, `Matrix`), paint (`Fill`, `Stroke`, `Color`, `currentColor`), opacity, visibility, stroke dashes, and normalized arc-length stroke trimming (`Trim`) by element ID without mutating the parsed `Document`.
 - **Concurrency & pooling**: `*Document` is immutable and goroutine-safe (`Draw`); stateful `*Renderer` reuses scratch buffers for per-frame rendering.
@@ -103,9 +103,9 @@ if err := restored.UnmarshalBinary(data); err != nil { // reads v1, v2, and v3
 
 Notable unsupported features include:
 
-- `<filter>`, `<pattern>`, `<image>`, `<symbol>`, `<text>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
+- `<filter>`, `<image>`, `<symbol>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
 - Gradient templating via `href` / `xlink:href` on `<linearGradient>` / `<radialGradient>`
-- CSS custom properties / `var()` and `preserveAspectRatio`
+- `preserveAspectRatio`
 
 ## License
 

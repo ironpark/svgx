@@ -138,6 +138,9 @@ func (p paint) paint(pt *painter, path rasterx.Path, opacity float64, m rasterx.
 		}
 		return rasterx.ColorPaint(rasterx.ApplyOpacity(c, opacity))
 	}
+	if p.patIdx > 0 {
+		return pt.patternPaint(p.patIdx-1, opacity, m)
+	}
 	if p.grad == nil {
 		return rasterx.ColorPaint(rasterx.ApplyOpacity(p.color, opacity))
 	}

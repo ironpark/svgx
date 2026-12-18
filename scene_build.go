@@ -20,6 +20,7 @@ type sceneBuilder struct {
 	sawRenderedElem     bool
 	sawLateStyle        bool
 	sawAdvancedCSSRules bool
+	sawText             bool
 }
 
 func newSceneBuilder(doc *Document) *sceneBuilder {
@@ -84,6 +85,8 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		kind = kindMaskContent
 	case "marker":
 		kind = kindMarkerContent
+	case "pattern":
+		kind = kindPatternContent
 	case "linearGradient", "radialGradient", "stop":
 		kind = kindGradient
 	case "style", "title", "desc":
@@ -149,6 +152,11 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 			b.sc.markerSpecs = make(map[svganim.ElemID]parsedMarker, 4)
 		}
 		b.sc.markerSpecs[eid] = parseMarkerAttrs(attrs)
+	case "pattern":
+		if b.sc.patternSpecs == nil {
+			b.sc.patternSpecs = make(map[svganim.ElemID]parsedPattern, 4)
+		}
+		b.sc.patternSpecs[eid] = parsePatternAttrs(attrs)
 	}
 	if id != "" {
 		if _, exists := b.sc.byID[id]; !exists {
@@ -160,12 +168,28 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 			b.sc.clips[id] = eid
 		case "marker":
 			b.sc.markers[id] = eid
+		case "pattern":
+			if b.sc.patterns == nil {
+				b.sc.patterns = make(map[string]svganim.ElemID, 4)
+			}
+			b.sc.patterns[id] = eid
 		}
+	}
+	if tag == "text" {
+		b.sawText = true
 	}
 	if kind == kindRendered && tag != "svg" {
 		b.sawRenderedElem = true
 	}
 	return eid
+}
+
+func (b *sceneBuilder) addTextData(s string) {
+	if s == "" || len(b.stack) == 0 {
+		return
+	}
+	parent := b.currentElem()
+	b.appendElement("#text", []xml.Attr{{Name: xml.Name{Local: "v"}, Value: s}}, parent, nil)
 }
 
 func (b *sceneBuilder) addSMIL(se xml.StartElement, parent svganim.ElemID, inDefs bool) {
@@ -216,7 +240,7 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 	if animBuilder != nil {
 		sc.animSet, sc.stylesheet, sc.diags = animBuilder.Compile(sc)
 	}
-	if b.sawLateStyle || (sc.stylesheet != nil && b.sawAdvancedCSSRules) || hasOverlappingClassDecls(b.fallbackClasses) {
+	if b.sawLateStyle || b.sawText || len(sc.patterns) > 0 || (sc.stylesheet != nil && (b.sawAdvancedCSSRules || sc.stylesheet.HasCustomProps())) || hasOverlappingClassDecls(b.fallbackClasses) {
 		sc.hasStaticSceneOnly = true
 	}
 	hasStyleRules := sc.stylesheet != nil || len(b.fallbackClasses) > 0

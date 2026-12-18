@@ -25,6 +25,7 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 	sb := newSceneBuilder(doc)
 	animBuilder := svganim.NewBuilder()
 	var smilDepth int
+	var textDepth int
 	var cssText strings.Builder
 	decoder := xml.NewDecoder(stream)
 	for {
@@ -61,7 +62,7 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 			eid := sb.startElement(se)
 			tag := se.Name.Local
 			switch {
-			case knownTags[tag], tag == "clipPath", tag == "mask", tag == "marker":
+			case knownTags[tag], tag == "clipPath", tag == "mask", tag == "marker", tag == "pattern":
 			case sb.sc.elems[eid].kind == kindRendered:
 				return doc, errors.New("Cannot process svg element " + tag)
 			default:
@@ -82,8 +83,20 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 				_ = radialGradientF(p, se.Attr)
 			case "stop":
 				_ = stopF(p, se.Attr)
+			case "pattern":
+				for _, a := range se.Attr {
+					if a.Name.Local == "id" && a.Value != "" {
+						if p.patterns == nil {
+							p.patterns = make(map[string]bool, 4)
+						}
+						p.patterns[a.Value] = true
+						break
+					}
+				}
 			case "style":
 				p.inStyle = true
+			case "text", "tspan":
+				textDepth++
 			}
 		case xml.EndElement:
 			p.depth--
@@ -93,6 +106,10 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 			}
 			sb.endElement(se)
 			switch se.Name.Local {
+			case "text", "tspan":
+				if textDepth > 0 {
+					textDepth--
+				}
 			case "style":
 				if !p.inStyle {
 					continue
@@ -113,8 +130,12 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 				p.inGrad = false
 			}
 		case xml.CharData:
-			if p.inStyle && smilDepth == 0 {
-				cssText.Write(se)
+			if smilDepth == 0 {
+				if p.inStyle {
+					cssText.Write(se)
+				} else if textDepth > 0 {
+					sb.addTextData(string(se))
+				}
 			}
 		}
 	}

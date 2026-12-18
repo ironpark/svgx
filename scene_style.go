@@ -46,6 +46,11 @@ const (
 	pbTransform
 	pbTransformOrigin
 	pbTransformBox
+	pbFontSize
+	pbFontWeight
+	pbFontFamily
+	pbLetterSpacing
+	pbTextAnchor
 )
 
 type transformBoxKind uint8
@@ -77,6 +82,8 @@ type stylePatch struct {
 type stylePatchExtra struct {
 	fillGradID    string
 	strokeGradID  string
+	fillPatID     string
+	strokePatID   string
 	color         color.Color
 	fillOpacity   float64
 	strokeOpacity float64
@@ -99,6 +106,12 @@ type stylePatchExtra struct {
 	xformHasPct bool
 	origin      [2]svganim.OriginAxis
 	tbox        transformBoxKind
+
+	fontSize      float64
+	letterSpacing float64
+	textAnchor    textAnchor
+	fontBold      bool
+	fontMono      bool
 }
 
 func (p *stylePatch) ensureExtra() *stylePatchExtra {
@@ -111,6 +124,13 @@ func (p *stylePatch) ensureExtra() *stylePatchExtra {
 func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl) {
 	e := &sc.elems[eid]
 	var p stylePatch
+
+	resolveVal := func(v string) (string, bool) {
+		if svganim.ContainsVar(v) {
+			return sc.stylesheet.ResolveVar(eid, v)
+		}
+		return v, true
+	}
 
 	var styleAttr string
 	// 1. Presentation attributes (lowest priority in cascade).
@@ -130,7 +150,9 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 			"refx", "refy", "markerwidth", "markerheight", "orient", "markerunits",
 			"clippathunits", "maskunits", "maskcontentunits", "xmlns":
 		default:
-			applyStyleDecl(&p, sc, k, strings.TrimSpace(attr.Value), false)
+			if rv, ok := resolveVal(strings.TrimSpace(attr.Value)); ok {
+				applyStyleDecl(&p, sc, k, rv, false)
+			}
 		}
 	}
 
@@ -138,22 +160,32 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 	var cssImportant []svganim.Decl
 	if sc.stylesheet != nil {
 		for _, d := range sc.stylesheet.DeclsFor(sc, eid) {
+			if strings.HasPrefix(d.Name, "--") {
+				continue
+			}
 			if d.Important {
 				cssImportant = append(cssImportant, d)
 				sc.hasStaticSceneOnly = true
 				continue
 			}
-			applyStyleDecl(&p, sc, strings.ToLower(d.Name), strings.TrimSpace(d.Value), true)
+			if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
+				applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+			}
 		}
 	} else if len(e.classes) > 0 && len(fallbackClasses) > 0 {
 		for _, cls := range e.classes {
 			for _, d := range fallbackClasses[cls] {
+				if strings.HasPrefix(d.Name, "--") {
+					continue
+				}
 				if d.Important {
 					cssImportant = append(cssImportant, d)
 					sc.hasStaticSceneOnly = true
 					continue
 				}
-				applyStyleDecl(&p, sc, strings.ToLower(d.Name), strings.TrimSpace(d.Value), true)
+				if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
+					applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+				}
 			}
 		}
 	}
@@ -162,6 +194,9 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 	var inlineImportant []svganim.Decl
 	if styleAttr != "" {
 		for _, d := range parseInlineDecls(styleAttr) {
+			if strings.HasPrefix(d.Name, "--") {
+				continue
+			}
 			k := strings.ToLower(strings.TrimSpace(d.Name))
 			v := strings.TrimSpace(d.Value)
 			if d.Important {
@@ -169,18 +204,24 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 				sc.hasStaticSceneOnly = true
 				continue
 			}
-			applyStyleDecl(&p, sc, k, v, true)
+			if rv, ok := resolveVal(v); ok {
+				applyStyleDecl(&p, sc, k, rv, true)
+			}
 		}
 	}
 
 	// 4. Stylesheet !important declarations.
 	for _, d := range cssImportant {
-		applyStyleDecl(&p, sc, strings.ToLower(d.Name), strings.TrimSpace(d.Value), true)
+		if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
+			applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+		}
 	}
 
 	// 5. Inline !important declarations (highest static priority).
 	for _, d := range inlineImportant {
-		applyStyleDecl(&p, sc, d.Name, d.Value, true)
+		if rv, ok := resolveVal(d.Value); ok {
+			applyStyleDecl(&p, sc, d.Name, rv, true)
+		}
 	}
 
 	// Track whether static scene-only features are active.
@@ -211,20 +252,36 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.fill = paint{}
 			if p.extra != nil {
 				p.extra.fillGradID = ""
+				p.extra.fillPatID = ""
 			}
 		case "currentcolor":
 			p.bits = (p.bits &^ pbFillInherit) | pbFill
 			p.fill = paint{current: true}
 			if p.extra != nil {
 				p.extra.fillGradID = ""
+				p.extra.fillPatID = ""
 			}
 			sc.usesCurrentColor = true
 		default:
-			if id := urlID(v); id != "" {
+			if id, fb, ok := parseURLPaintRef(v); ok {
 				if _, ok := sc.grads[id]; ok {
 					p.bits = (p.bits &^ pbFillInherit) | pbFill
 					p.fill = paint{}
-					p.ensureExtra().fillGradID = id
+					ex := p.ensureExtra()
+					ex.fillGradID = id
+					ex.fillPatID = ""
+					return
+				}
+				if _, ok := sc.patterns[id]; ok {
+					p.bits = (p.bits &^ pbFillInherit) | pbFill
+					p.fill = paint{}
+					ex := p.ensureExtra()
+					ex.fillGradID = ""
+					ex.fillPatID = id
+					return
+				}
+				if fb != "" {
+					applyStyleDecl(p, sc, "fill", fb, fromCSS)
 					return
 				}
 			}
@@ -233,6 +290,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 				p.fill = paint{color: col}
 				if p.extra != nil {
 					p.extra.fillGradID = ""
+					p.extra.fillPatID = ""
 				}
 			}
 		}
@@ -244,20 +302,36 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.stroke = paint{}
 			if p.extra != nil {
 				p.extra.strokeGradID = ""
+				p.extra.strokePatID = ""
 			}
 		case "currentcolor":
 			p.bits = (p.bits &^ pbStrokeInherit) | pbStroke
 			p.stroke = paint{current: true}
 			if p.extra != nil {
 				p.extra.strokeGradID = ""
+				p.extra.strokePatID = ""
 			}
 			sc.usesCurrentColor = true
 		default:
-			if id := urlID(v); id != "" {
+			if id, fb, ok := parseURLPaintRef(v); ok {
 				if _, ok := sc.grads[id]; ok {
 					p.bits = (p.bits &^ pbStrokeInherit) | pbStroke
 					p.stroke = paint{}
-					p.ensureExtra().strokeGradID = id
+					ex := p.ensureExtra()
+					ex.strokeGradID = id
+					ex.strokePatID = ""
+					return
+				}
+				if _, ok := sc.patterns[id]; ok {
+					p.bits = (p.bits &^ pbStrokeInherit) | pbStroke
+					p.stroke = paint{}
+					ex := p.ensureExtra()
+					ex.strokeGradID = ""
+					ex.strokePatID = id
+					return
+				}
+				if fb != "" {
+					applyStyleDecl(p, sc, "stroke", fb, fromCSS)
 					return
 				}
 			}
@@ -266,6 +340,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 				p.stroke = paint{color: col}
 				if p.extra != nil {
 					p.extra.strokeGradID = ""
+					p.extra.strokePatID = ""
 				}
 			}
 		}
@@ -456,6 +531,71 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 		if tb, ok := parseTransformBox(v); ok {
 			p.bits |= pbTransformBox
 			p.ensureExtra().tbox = tb
+		}
+	case "font":
+		curSize := 16.0
+		if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
+			curSize = p.extra.fontSize
+		}
+		if sz, bold, mono, ok := parseFontShorthand(v, curSize); ok {
+			p.bits |= pbFontSize | pbFontWeight | pbFontFamily
+			ex := p.ensureExtra()
+			ex.fontSize = sz
+			ex.fontBold = bold
+			ex.fontMono = mono
+		}
+	case "font-size":
+		curSize := 16.0
+		if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
+			curSize = p.extra.fontSize
+		}
+		if sz, ok := parseTextLengthVal(v, curSize); ok && sz > 0 {
+			p.bits |= pbFontSize
+			p.ensureExtra().fontSize = sz
+		}
+	case "font-weight":
+		low := strings.ToLower(strings.TrimSpace(v))
+		switch low {
+		case "bold", "bolder":
+			p.bits |= pbFontWeight
+			p.ensureExtra().fontBold = true
+		case "normal", "lighter":
+			p.bits |= pbFontWeight
+			p.ensureExtra().fontBold = false
+		default:
+			if w, err := strconv.Atoi(low); err == nil {
+				p.bits |= pbFontWeight
+				p.ensureExtra().fontBold = w >= 600
+			}
+		}
+	case "font-family":
+		p.bits |= pbFontFamily
+		p.ensureExtra().fontMono = isMonoFontFamily(v)
+	case "letter-spacing":
+		if strings.EqualFold(strings.TrimSpace(v), "normal") {
+			p.bits |= pbLetterSpacing
+			p.ensureExtra().letterSpacing = 0
+		} else {
+			curSize := 16.0
+			if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
+				curSize = p.extra.fontSize
+			}
+			if ls, ok := parseTextLengthVal(v, curSize); ok {
+				p.bits |= pbLetterSpacing
+				p.ensureExtra().letterSpacing = ls
+			}
+		}
+	case "text-anchor":
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "start":
+			p.bits |= pbTextAnchor
+			p.ensureExtra().textAnchor = anchorStart
+		case "middle":
+			p.bits |= pbTextAnchor
+			p.ensureExtra().textAnchor = anchorMiddle
+		case "end":
+			p.bits |= pbTextAnchor
+			p.ensureExtra().textAnchor = anchorEnd
 		}
 	case "clip-path":
 		if strings.EqualFold(v, "inherit") {

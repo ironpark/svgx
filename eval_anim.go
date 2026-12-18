@@ -471,6 +471,9 @@ func animValueToPaint(v svganim.Value, sc *scene, inherited paint) paint {
 		if g, ok := sc.grads[v.URL]; ok {
 			return paint{grad: localizeGradIfStopClrNil(g, inherited), gradID: v.URL}
 		}
+		if _, ok := sc.patterns[v.URL]; ok {
+			return paint{patID: v.URL}
+		}
 		return paint{}
 	case svganim.PaintInherit:
 		return inherited

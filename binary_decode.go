@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"strings"
 
 	"golang.org/x/image/math/fixed"
 
@@ -480,8 +481,18 @@ func readBinaryV3(r *binaryReader) (*Document, error) {
 	}
 
 	// Replay stylesheets and SMIL into svganim without XML parsing.
+	// Also run svganim when any element uses inline custom properties / var().
+	needAnimBuilder := len(rawStyles) > 0 || len(rawSMIL) > 0
+	if !needAnimBuilder {
+		for i := range sb.sc.elems {
+			if st, ok := sb.sc.RawAttr(svganim.ElemID(i), "style"); ok && (strings.Contains(st, "--") || svganim.ContainsVar(st)) {
+				needAnimBuilder = true
+				break
+			}
+		}
+	}
 	var animBuilder svganim.Builder
-	if len(rawStyles) > 0 || len(rawSMIL) > 0 {
+	if needAnimBuilder {
 		animBuilder = svganim.NewBuilder()
 		for _, css := range rawStyles {
 			animBuilder.Stylesheet(css)

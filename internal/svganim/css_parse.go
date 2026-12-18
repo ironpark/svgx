@@ -56,6 +56,7 @@ type attrSelector struct {
 
 type compoundSelector struct {
 	universal bool
+	root      bool
 	tag       string
 	id        string
 	classes   []string
@@ -126,6 +127,9 @@ type stylesheetImpl struct {
 	byTag     map[string][]selectorRef
 	byAttr    []attrBucket
 	universal []selectorRef
+
+	hasCustomProps bool
+	elemVars       []map[string]string
 }
 
 func newStylesheetImpl() *stylesheetImpl {
@@ -627,7 +631,11 @@ func parseDeclarations(body string) []Decl {
 		if colon <= 0 {
 			continue
 		}
-		name := strings.ToLower(strings.TrimSpace(chunk[:colon]))
+		rawName := strings.TrimSpace(chunk[:colon])
+		name := rawName
+		if !strings.HasPrefix(name, "--") {
+			name = strings.ToLower(name)
+		}
 		val := strings.TrimSpace(chunk[colon+1:])
 		if name == "" || val == "" {
 			continue
@@ -766,6 +774,9 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 			spec.id++
 		}
 		spec.class += len(comp.classes) + len(comp.attrs)
+		if comp.root {
+			spec.class++
+		}
 		if comp.tag != "" {
 			spec.typ++
 		}
@@ -827,12 +838,20 @@ func parseCompoundSelector(s string) (compoundSelector, int, bool) {
 			}
 			i += consumed
 			comp.attrs = append(comp.attrs, attr)
+		case ':':
+			i++
+			pseudo, nextI, ok := parseCSSIdent(s, i)
+			if !ok || !strings.EqualFold(pseudo, "root") {
+				return compoundSelector{}, 0, false
+			}
+			i = nextI
+			comp.root = true
 		default:
 			return compoundSelector{}, 0, false
 		}
 	}
 
-	if !comp.universal && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 {
+	if !comp.universal && !comp.root && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 {
 		return compoundSelector{}, 0, false
 	}
 	return comp, i, true
