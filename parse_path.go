@@ -23,6 +23,7 @@ type pathParser struct {
 	points                 []float64
 	lastKey                uint8
 	inPath                 bool
+	scale                  float64 // of the coordinates, 0 for 1
 }
 
 var (
@@ -296,6 +297,14 @@ func (c *pathParser) addSeg(segString string) error {
 		}
 	}
 	l := len(c.points)
+	if c.scale != 0 {
+		for i := range c.points {
+			// An arc's angle and flags are no lengths.
+			if k != 'a' && k != 'A' || i%7 < 2 || i%7 > 4 {
+				c.points[i] *= c.scale
+			}
+		}
+	}
 	var rel bool
 	switch k {
 	case 'z':

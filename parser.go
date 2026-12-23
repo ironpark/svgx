@@ -21,6 +21,7 @@ type parser struct {
 	doc        *Document
 	grad       *rasterx.Gradient // the gradient being read, for its stops
 	inGrad     bool
+	sawSVG     bool // the outermost <svg> has been read
 	inStyle    bool // inside a <style> element, whose text is a stylesheet
 	depth      int
 	// classes are the declarations of the stylesheets read so far, by class,
@@ -79,9 +80,12 @@ func (c *parser) checkStyleValue(k, v string) error {
 	if svganim.ContainsVar(v) {
 		return nil
 	}
+	if isCSSWide(v) {
+		return nil
+	}
 	switch k {
 	case "fill", "stroke":
-		if strings.EqualFold(v, "currentcolor") || strings.EqualFold(v, "inherit") {
+		if strings.EqualFold(v, "currentcolor") || strings.EqualFold(v, "context-fill") || strings.EqualFold(v, "context-stroke") {
 			return nil
 		}
 		if id, _, ok := parseURLPaintRef(v); ok {
@@ -93,18 +97,18 @@ func (c *parser) checkStyleValue(k, v string) error {
 		}
 		_, err := parseColorFlexible(v)
 		return err
-	case "stroke-miterlimit", "stroke-width", "stroke-dashoffset":
+	case "stroke-miterlimit":
 		_, err := parseFloat(v, 64)
+		return err
+	case "stroke-width", "stroke-dashoffset":
+		_, err := parseLength(v, lengthCtx{}, axisDiag)
 		return err
 	case "stroke-dasharray":
 		if v == "none" {
 			return nil
 		}
-		for _, d := range splitOnCommaOrSpace(v) {
-			if _, err := parseFloat(strings.TrimSpace(d), 64); err != nil {
-				return err
-			}
-		}
+		_, err := parseLengthList(v, lengthCtx{}, axisDiag)
+		return err
 	case "opacity", "stroke-opacity", "fill-opacity":
 		_, err := parseOpacityVal(v)
 		return err
@@ -148,18 +152,35 @@ func (c *parser) checkPaints() error {
 	return nil
 }
 
+// readGradUnits reads the gradientUnits, which the other attributes are
+// read by.
+func (c *parser) readGradUnits(attrs []xml.Attr) {
+	for _, a := range attrs {
+		if a.Name.Local == "gradientUnits" && strings.TrimSpace(a.Value) == "userSpaceOnUse" {
+			c.grad.Units = rasterx.UserSpaceOnUse
+		}
+	}
+}
+
+// gradLength reads a coordinate of the gradient being read.
+func (c *parser) gradLength(v string, ax lengthAxis) (float64, error) {
+	return parseGradLength(v, lengthCtx{vw: c.doc.viewBox.W, vh: c.doc.viewBox.H, em: 16}, ax, c.grad.Units)
+}
+
+// parseGradLength reads a gradient's coordinate: a part of a box in
+// objectBoundingBox units, where 50% is 0.5, and else a length.
+func parseGradLength(v string, lc lengthCtx, ax lengthAxis, units rasterx.GradientUnits) (float64, error) {
+	if units == rasterx.ObjectBoundingBox {
+		return readFraction(v)
+	}
+	return parseLength(v, lc, ax)
+}
+
 // readGradAttr reads an SVG gradient attribute
 func (c *parser) readGradAttr(attr xml.Attr) (err error) {
 	switch attr.Name.Local {
 	case "gradientTransform":
 		c.grad.Matrix, err = c.parseTransformFrom(rasterx.Identity, attr.Value)
-	case "gradientUnits":
-		switch strings.TrimSpace(attr.Value) {
-		case "userSpaceOnUse":
-			c.grad.Units = rasterx.UserSpaceOnUse
-		case "objectBoundingBox":
-			c.grad.Units = rasterx.ObjectBoundingBox
-		}
 	case "spreadMethod":
 		switch strings.TrimSpace(attr.Value) {
 		case "pad":
@@ -235,7 +256,8 @@ func (c *parser) readTransformAttr(m1 rasterx.Matrix2D, k string) (rasterx.Matri
 func (c *parser) parseTransformFrom(m1 rasterx.Matrix2D, v string) (rasterx.Matrix2D, error) {
 	ts := strings.SplitSeq(v, ")")
 	for t := range ts {
-		t = strings.TrimSpace(t)
+		// Functions may have commas between them.
+		t = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(t), ","))
 		if len(t) == 0 {
 			continue
 		}

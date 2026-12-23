@@ -136,8 +136,7 @@ func parsePatternCoord(s string) (val float64, pct bool, ok bool) {
 		}
 		return f / 100.0, true, true
 	}
-	s = strings.TrimSuffix(s, "px")
-	f, err := parseFloat(strings.TrimSpace(s), 64)
+	f, err := parseLength(s, lengthCtx{em: 16}, axisX)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false, false
 	}
@@ -231,7 +230,7 @@ func (ev *evaluator) pushPattern(patElem svganim.ElemID, targetBBox svganim.Rect
 		return -1
 	}
 
-	vb := sc.doc.viewBox
+	vb := sc.animCtx(patElem).Viewport
 	var x, y, w, h float64
 	if spec.units == unitsUserSpaceOnUse {
 		if spec.xPct {
@@ -301,12 +300,10 @@ func (ev *evaluator) pushPattern(patElem svganim.ElemID, targetBBox svganim.Rect
 	itemStart := int32(len(ev.fr.patItems))
 	ev.destItems = &ev.fr.patItems
 	ev.inClip = false
+	savedZoom, savedShape := ev.zoom, ev.shape
+	ev.zoom = ev.shape
 
-	rootColor := ev.opts.currentColor
-	if rootColor == nil {
-		rootColor = color.NRGBA{0, 0, 0, 0xff}
-	}
-	patState := defaultEvalState(contentM, rootColor, -1)
+	patState := ev.defState(patElem, contentM, -1)
 	for _, cid := range children {
 		ev.evalElem(cid, patState, true)
 		if ev.err != nil {
@@ -314,6 +311,7 @@ func (ev *evaluator) pushPattern(patElem svganim.ElemID, targetBBox svganim.Rect
 		}
 	}
 
+	ev.zoom, ev.shape = savedZoom, savedShape
 	ev.inClip = savedInClip
 	ev.destItems = savedDest
 	ev.patStack = ev.patStack[:len(ev.patStack)-1]
@@ -579,9 +577,7 @@ func (p *painter) rasterizePatternTile(patIdx int32, pat *patternScope, w, h int
 	prevFrame := pp.frame
 	prevRoot := pp.rootColor
 	prevCC := pp.currentColor
-	pp.frame = p.frame
-	pp.rootColor = p.rootColor
-	pp.currentColor = p.currentColor
+	p.aux(pp)
 	pp.dasher.BeginDraw()
 	nScopes := len(p.frame.scopes)
 	if cap(pp.scopeClips) < nScopes {

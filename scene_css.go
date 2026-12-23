@@ -66,6 +66,9 @@ func parseBraceAwareClasses(data string) (map[string][]svganim.Decl, bool) {
 		// At-rule (@keyframes, @media, @import, etc.)
 		if cleaned[i] == '@' {
 			// Scan until ';' or matching '{ ... }'
+			for _, name := range [3]string{"@media", "@supports", "@layer"} {
+				hasAdvanced = hasAdvanced || len(cleaned)-i >= len(name) && strings.EqualFold(cleaned[i:i+len(name)], name)
+			}
 			for i < n && cleaned[i] != '{' && cleaned[i] != ';' {
 				i++
 			}

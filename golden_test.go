@@ -297,6 +297,42 @@ var goldenDocs = []struct{ name, src string }{
 <radialGradient id="r"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#080"/></radialGradient></defs>
 <rect x="15" y="10" width="70" height="30" fill="url(#g)" stroke="url(#g)" stroke-width="16"/>
 <path d="M15,60 L85,60 L50,92 Z" fill="none" stroke="url(#r)" stroke-width="12" stroke-linejoin="round"/>`)},
+	{"filters", goldenDoc(`
+<defs>
+<filter id="blur"><feGaussianBlur stdDeviation="3 1"/></filter>
+<filter id="shadow" color-interpolation-filters="sRGB"><feDropShadow dx="3" dy="2" stdDeviation="1.5" flood-color="#06c" flood-opacity=".7"/></filter>
+<filter id="noise" x="0" y="0" width="1" height="1"><feTurbulence type="fractalNoise" baseFrequency=".08 .05" numOctaves="3" seed="4"/><feComponentTransfer><feFuncA type="linear" slope="0" intercept="1"/><feFuncR type="gamma" exponent="1.7"/></feComponentTransfer><feComposite in2="SourceAlpha" operator="in"/></filter>
+<filter id="lit"><feGaussianBlur in="SourceAlpha" stdDeviation="2" result="b"/><feSpecularLighting in="b" surfaceScale="4" specularExponent="12" lighting-color="#fd8"><fePointLight x="70" y="20" z="30"/></feSpecularLighting><feComposite in2="SourceAlpha" operator="in"/><feComposite in="SourceGraphic" operator="arithmetic" k2="1" k3="1"/></filter>
+<filter id="warp"><feTurbulence baseFrequency=".1"/><feDisplacementMap in="SourceGraphic" scale="8" xChannelSelector="R" yChannelSelector="G"/></filter>
+</defs>
+<rect x="8" y="8" width="24" height="24" fill="#c33" filter="url(#blur)"/>
+<circle cx="50" cy="20" r="11" fill="#fa0" filter="url(#shadow)"/>
+<rect x="70" y="8" width="24" height="24" rx="5" filter="url(#noise)"/>
+<rect x="8" y="40" width="24" height="24" rx="8" fill="#383" filter="url(#lit)"/>
+<g transform="rotate(20 50 52)"><rect x="40" y="42" width="20" height="20" fill="#639" filter="url(#blur)"/></g>
+<circle cx="82" cy="52" r="11" fill="#088" filter="url(#warp)"/>
+<rect x="8" y="74" width="24" height="20" fill="#48c" style="filter:sepia(.6) hue-rotate(40deg) contrast(1.2)"/>
+<rect x="40" y="74" width="20" height="20" fill="#c84" filter="saturate(.3) drop-shadow(2px 2px 1px #000)"/>`)},
+	{"blend", goldenDoc(`
+<rect width="100" height="100" fill="#48a"/>
+<g fill="#e94"><rect x="5" y="5" width="25" height="40" style="mix-blend-mode:multiply"/><rect x="35" y="5" width="25" height="40" style="mix-blend-mode:screen"/>
+<rect x="65" y="5" width="25" height="40" style="mix-blend-mode:soft-light"/><rect x="5" y="55" width="25" height="40" style="mix-blend-mode:color-dodge"/>
+<rect x="35" y="55" width="25" height="40" style="mix-blend-mode:luminosity"/><rect x="65" y="55" width="25" height="40" opacity=".6" stroke="#000" stroke-width="6" style="mix-blend-mode:difference"/></g>`)},
+	{"viewports", goldenDoc(`
+<symbol id="s" viewBox="0 0 10 10" refX="2"><circle cx="5" cy="5" r="6" fill="#c60"/></symbol>
+<svg x="5" y="5" width="40" height="30" viewBox="0 0 10 10" preserveAspectRatio="xMaxYMid slice"><circle cx="5" cy="5" r="5" fill="#06c"/></svg>
+<use href="#s" x="55" y="5" width="35" height="35"/>
+<image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==" x="5" y="50" width="40" height="20" transform="rotate(8 25 60)" opacity=".8"/>
+<rect x="55" y="50" width="40" height="40" fill="#393" style="clip-path:inset(4px 8px round 10px / 6px)"/>
+<rect x="5" y="75" width="40" height="20" fill="#939" clip-path="ellipse(45% 40%)"/>`)},
+	{"small-units", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><linearGradient id="g"><stop stop-color="oklch(.7 .15 30)"/><stop offset="1" stop-color="lab(40 20 -50)"/></linearGradient>
+<path d="M.1 .1h.5a.2 .2 0 0 1 .2 .2v.4q0 .1 -.1 .1h-.6z" fill="url(#g)" stroke="color-mix(in oklab, red, navy)" stroke-width=".03" stroke-dasharray=".05 .02"/><circle cx=".503" cy=".503" r=".15" fill="#fff"/></svg>`},
+	{"text-runs", goldenDoc(`
+<path id="p" d="M10 90Q50 50 90 90" fill="none"/>
+<text x="5" y="20" font-size="14">one <tspan fill="#c00" font-weight="bold">two</tspan> 3</text>
+<text x="95" y="40" font-size="10" text-anchor="end" letter-spacing="1" word-spacing="4" rotate="0 10 20">a b cd</text>
+<text font-size="9" fill="#06c"><textPath href="#p" startOffset="10%">along a path</textPath></text>
+<text x="95" y="50" font-size="9" writing-mode="vertical-rl">down</text>`)},
 }
 
 // iconSVG is a small icon in the style of an emoji glyph: a few paths, a

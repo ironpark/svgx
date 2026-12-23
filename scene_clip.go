@@ -59,22 +59,7 @@ func parseMaskLength(raw string) (maskLength, bool) {
 		}
 		return maskLength{val: f, isPct: true}, true
 	}
-	ls := strings.ToLower(s)
-	if strings.HasSuffix(ls, "rem") {
-		f, err := parseFloat(strings.TrimSpace(s[:len(s)-3]), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return maskLength{}, false
-		}
-		return maskLength{val: f * 16}, true
-	}
-	if strings.HasSuffix(ls, "em") {
-		f, err := parseFloat(strings.TrimSpace(s[:len(s)-2]), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return maskLength{}, false
-		}
-		return maskLength{val: f * 16}, true
-	}
-	f, err := parseFloat(s, 64)
+	f, err := parseLength(s, lengthCtx{em: 16}, axisX)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return maskLength{}, false
 	}

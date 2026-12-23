@@ -44,6 +44,7 @@ func parseTransformCSSRef(v string, refW, refH float64) (rasterx.Matrix2D, error
 			return m, errParamMismatch
 		}
 		fnName := strings.ToLower(strings.TrimSpace(v[:openIdx]))
+		fnName = strings.TrimSpace(strings.TrimLeft(fnName, ","))
 		argsStr := strings.TrimSpace(v[openIdx+1 : openIdx+1+closeIdx])
 		v = strings.TrimSpace(v[openIdx+1+closeIdx+1:])
 		if argsStr == "" {
@@ -234,22 +235,7 @@ func parseLengthRef(s string, refSize float64) (float64, error) {
 		}
 		return (f / 100) * refSize, nil
 	}
-	ls := strings.ToLower(s)
-	if strings.HasSuffix(ls, "rem") {
-		f, err := strconv.ParseFloat(strings.TrimSpace(s[:len(s)-3]), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, errParamMismatch
-		}
-		return f * 16, nil
-	}
-	if strings.HasSuffix(ls, "em") {
-		f, err := strconv.ParseFloat(strings.TrimSpace(s[:len(s)-2]), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, errParamMismatch
-		}
-		return f * 16, nil
-	}
-	f, err := parseFloat(s, 64)
+	f, err := parseLength(s, lengthCtx{vw: refSize, vh: refSize, em: 16}, axisX)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, errParamMismatch
 	}
@@ -368,7 +354,7 @@ func parseOriginAxis(tok string) (svganim.OriginAxis, bool) {
 		}
 		return svganim.OriginAxis{Val: v, Unit: svganim.UnitPct}, true
 	}
-	v, err := parseFloat(tok, 64)
+	v, err := parseLength(tok, lengthCtx{em: 16}, axisX)
 	if err != nil {
 		return svganim.OriginAxis{}, false
 	}

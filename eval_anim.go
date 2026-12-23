@@ -30,14 +30,11 @@ func (ev *evaluator) applyAnimations(
 	sc := ev.sc
 	a := sc.animSet
 	t := ev.opts.timeSec
-	vb := sc.doc.viewBox
+	ctx := sc.animCtx(eid)
+	ctx.Color = colorToRGBA4(st.color)
+	vb := ctx.Viewport
 	diag := math.Hypot(vb.W, vb.H) / math.Sqrt2
 
-	ctx := svganim.EvalCtx{
-		Viewport: svganim.Rect{X: 0, Y: 0, W: vb.W, H: vb.H},
-		Color:    colorToRGBA4(st.color),
-		FontSize: 16,
-	}
 	setCtxFillBox := func() {
 		if *tbox == tbFillBox || *tbox == tbStrokeBox {
 			ctx.FillBox = func() svganim.Rect { r, _ := sc.elemLocalBounds(eid); return r }
@@ -307,6 +304,19 @@ func (ev *evaluator) applyAnimations(
 	}
 
 	switch geom.kind {
+	case geomImage:
+		if v, ok := evalLen(svganim.PropX, geom.x, vb.W); ok {
+			geom.x, *geomAnimated = v, true
+		}
+		if v, ok := evalLen(svganim.PropY, geom.y, vb.H); ok {
+			geom.y, *geomAnimated = v, true
+		}
+		if v, ok := evalLen(svganim.PropWidth, geom.w, vb.W); ok {
+			geom.w, geom.setRx, *geomAnimated = v, true, true
+		}
+		if v, ok := evalLen(svganim.PropHeight, geom.h, vb.H); ok {
+			geom.h, geom.setRy, *geomAnimated = v, true, true
+		}
 	case geomRect:
 		if v, ok := evalLen(svganim.PropX, geom.x, vb.W); ok {
 			geom.x, *geomAnimated = v, true
@@ -344,11 +354,12 @@ func (ev *evaluator) applyAnimations(
 			geom.y, *geomAnimated = v, true
 		}
 		if v, ok := evalLen(svganim.PropRx, geom.rx, vb.W); ok {
-			geom.rx, *geomAnimated = v, true
+			geom.rx, geom.setRx, *geomAnimated = v, true, true
 		}
 		if v, ok := evalLen(svganim.PropRy, geom.ry, vb.H); ok {
-			geom.ry, *geomAnimated = v, true
+			geom.ry, geom.setRy, *geomAnimated = v, true, true
 		}
+		geom.autoRadii()
 	case geomLine:
 		if v, ok := evalLen(svganim.PropX1, geom.x, vb.W); ok {
 			geom.x, *geomAnimated = v, true
@@ -365,8 +376,8 @@ func (ev *evaluator) applyAnimations(
 	case geomPolyline, geomPolygon:
 		if mask.Has(svganim.PropPoints) {
 			if v, ok := a.Eval(eid, svganim.PropPoints, t, svganim.Value{Kind: svganim.ValNumberList, List: geom.points}, &ctx); ok && v.Kind == svganim.ValNumberList {
-				geom.points = v.List
-				geom.bad = len(v.List)%2 != 0
+				geom.points = v.List[:len(v.List)&^1]
+				geom.bad = false
 				*geomAnimated = true
 			}
 		}
@@ -403,8 +414,10 @@ func resolveAnimLength(v svganim.Value, axisLen, fontSize float64) float64 {
 	switch v.Unit {
 	case svganim.UnitPct:
 		return (v.Num / 100) * axisLen
-	case svganim.UnitEm, svganim.UnitRem:
+	case svganim.UnitEm:
 		return v.Num * fontSize
+	case svganim.UnitRem:
+		return v.Num * 16
 	default:
 		return v.Num
 	}
@@ -461,6 +474,9 @@ func transformBoxKeyword(tb transformBoxKind) string {
 func paintToAnimValue(p paint, curColor [4]float64) svganim.Value {
 	if p.current {
 		return svganim.Value{Kind: svganim.ValPaint, Paint: svganim.PaintCurrentColor, Color: curColor}
+	}
+	if p.patID != "" {
+		return svganim.Value{Kind: svganim.ValPaint, Paint: svganim.PaintURL, URL: p.patID}
 	}
 	if p.grad != nil {
 		return svganim.Value{Kind: svganim.ValPaint, Paint: svganim.PaintURL, URL: p.gradID}

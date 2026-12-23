@@ -27,7 +27,7 @@ func TestUntrustedDashBounded(t *testing.T) {
 	}{
 		{
 			name: "huge-line-subpixel-dash",
-			src:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M0 50H1000000" stroke="#000" stroke-dasharray="0.02"/></svg>`,
+			src:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M0 50H1000000" stroke="#000" stroke-width="2" stroke-dasharray="0.02"/></svg>`,
 			check: func(t *testing.T, dst *image.RGBA) {
 				// Odd single-entry dasharray has 50% duty cycle -> alpha ~127 along stroke, 0 outside.
 				c := dst.RGBAAt(50, 50)
@@ -41,7 +41,7 @@ func TestUntrustedDashBounded(t *testing.T) {
 		},
 		{
 			name: "huge-line-halfpx-dash",
-			src:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M-500000 50H1000000" stroke="#000" stroke-dasharray="4 6"/></svg>`,
+			src:  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M-500000 50H1000000" stroke="#000" stroke-width="2" stroke-dasharray="4 6"/></svg>`,
 			check: func(t *testing.T, dst *image.RGBA) {
 				// Period is 10 px; -500000 is an exact multiple of 10, so [0,4) is painted and [4,10) is a gap.
 				if c := dst.RGBAAt(12, 50); c.A != 255 {

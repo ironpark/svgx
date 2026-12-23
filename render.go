@@ -13,6 +13,11 @@ import (
 	"github.com/ironpark/svgx/internal/rasterx"
 )
 
+// filterBudgetPerPixel is how many times over a draw call's filters may go
+// over its target, primitive by primitive. Beyond that, elements are drawn
+// without theirs.
+const filterBudgetPerPixel = 4096
+
 var framePool = sync.Pool{
 	New: func() any {
 		return &frame{}
@@ -27,6 +32,9 @@ func renderFrame(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, roo
 	prevFrame := p.frame
 	p.rootColor = rootColor
 	p.frame = fr
+	b := p.scanner.Targ
+	p.filterLeft = filterBudgetPerPixel * (int64(b.Dx())*int64(b.Dy()) + 1<<14)
+	p.filterWork = &p.filterLeft
 	p.dasher.BeginDraw()
 	nScopes := len(fr.scopes)
 	if cap(p.scopeClips) < nScopes {
@@ -40,11 +48,10 @@ func renderFrame(p *painter, fr *frame, opacity float64, t rasterx.Matrix2D, roo
 	prevCC := p.currentColor
 	defer func() {
 		p.dasher.EndDraw()
+		p.endFrame()
 		p.currentColor = prevCC
 		p.rootColor = prevRoot
 		p.frame = prevFrame
-		clear(p.patTiles)
-		p.resetAlphaPool()
 		clear(clips) // let go of the masks
 	}()
 
@@ -68,6 +75,18 @@ func measureItemsBounds(p *painter, fr *frame, clips []clipResult, items []drawI
 				continue
 			}
 			if grp.scope >= 0 && clips[grp.scope].set && clips[grp.scope].empty {
+				i = int(grp.endIdx)
+				continue
+			}
+			if grp.filter != nil {
+				// What a filter draws is not where its shapes are.
+				if !grp.filter.empty {
+					r := deviceBox(t.Mult(grp.filter.world), grp.filter.visualBox()).Inset(-2)
+					if grp.scope >= 0 && clips[grp.scope].set {
+						r = r.Intersect(clips[grp.scope].rect)
+					}
+					p.scanner.Touched = p.scanner.Touched.Union(r.Add(targetBounds.Min).Intersect(targetBounds))
+				}
 				i = int(grp.endIdx)
 				continue
 			}
@@ -124,6 +143,17 @@ func renderItemRange(p *painter, fr *frame, clips []clipResult, items []drawItem
 				continue
 			}
 
+			if grp.filter != nil {
+				area := limitRect.Intersect(deviceBox(t.Mult(grp.filter.world), grp.filter.visualBox()).Inset(-2).Add(targetBounds.Min))
+				if savedDest == nil {
+					p.scanner.Touched = p.scanner.Touched.Union(area)
+				} else if out := p.filterGroup(fr, items, i+1, endIdx, grp.filter, t, targetBounds, area); out != nil {
+					rasterx.CompositeBlendAt(savedDest, out, effOpacity, grpClip.mask, targetBounds.Min, grp.blend)
+				}
+				i = endIdx
+				continue
+			}
+
 			// Measure tight touched window for this group without rasterizing.
 			p.scanner.Dest = nil
 			p.scanner.Touched = image.Rectangle{}
@@ -143,7 +173,7 @@ func renderItemRange(p *painter, fr *frame, clips []clipResult, items []drawItem
 
 			// Composite isolated group once onto savedDest with effOpacity and optional mask.
 			if savedDest != nil {
-				rasterx.CompositeOverAt(savedDest, grpBuf, effOpacity, grpClip.mask, image.Rectangle{}, targetBounds.Min)
+				rasterx.CompositeBlendAt(savedDest, grpBuf, effOpacity, grpClip.mask, targetBounds.Min, grp.blend)
 			}
 			p.popGroupBuf()
 			i = endIdx

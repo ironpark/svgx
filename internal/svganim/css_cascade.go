@@ -144,7 +144,7 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 	testRefs := func(refs []selectorRef) {
 		for _, ref := range refs {
 			sel := ss.rules[ref.ruleIdx].selectors[ref.selIdx]
-			if matchSelector(sel, sv, e) {
+			if ss.matchSelector(sel, sv, e) {
 				record(ref.ruleIdx, sel.spec)
 			}
 		}
@@ -218,7 +218,7 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 		for ri := range ss.rules {
 			rule := &ss.rules[ri]
 			for _, sel := range rule.selectors {
-				if matchSelector(sel, sv, e) {
+				if ss.matchSelector(sel, sv, e) {
 					record(int32(ri), sel.spec)
 				}
 			}
@@ -231,6 +231,7 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 
 	type matchedDecl struct {
 		spec      specificity
+		layer     int32
 		ruleOrder int
 		declOrder int
 		decl      Decl
@@ -258,6 +259,7 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 		for di, d := range rule.decls {
 			matched = append(matched, matchedDecl{
 				spec:      h.spec,
+				layer:     ss.layers.rank[rule.layer],
 				ruleOrder: rule.order,
 				declOrder: di,
 				decl:      d,
@@ -265,13 +267,19 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 		}
 	}
 
-	// Sort: normal rules before !important, then specificity asc, ruleOrder asc, declOrder asc.
+	// Sort: normal rules before !important, then layer, asc for normal rules and desc for others, specificity asc, ruleOrder asc, declOrder asc.
 	slices.SortFunc(matched, func(a, b matchedDecl) int {
 		if a.decl.Important != b.decl.Important {
 			if !a.decl.Important {
 				return -1
 			}
 			return 1
+		}
+		if a.layer != b.layer {
+			if a.decl.Important {
+				return cmp.Compare(b.layer, a.layer)
+			}
+			return cmp.Compare(a.layer, b.layer)
 		}
 		if a.spec != b.spec {
 			if a.spec.less(b.spec) {
@@ -292,24 +300,27 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 	return out
 }
 
-func matchSelector(sel cssSelector, sv SceneView, e ElemID) bool {
+func (ss *stylesheetImpl) matchSelector(sel cssSelector, sv SceneView, e ElemID) bool {
 	if len(sel.parts) == 0 || e < 0 {
 		return false
 	}
-	return matchSelectorAt(sel.parts, len(sel.parts)-1, sv, e)
+	if sel.sibling {
+		return int(e)/64 < len(sel.hits) && sel.hits[e/64]>>(e%64)&1 != 0
+	}
+	return ss.matchSelectorAt(sel.parts, len(sel.parts)-1, sv, e)
 }
 
-func matchSelectorAt(parts []selectorPart, idx int, sv SceneView, e ElemID) bool {
+func (ss *stylesheetImpl) matchSelectorAt(parts []selectorPart, idx int, sv SceneView, e ElemID) bool {
 	if e < 0 {
 		return false
 	}
-	if !matchCompound(parts[idx].comp, sv, e) {
+	if !ss.matchCompound(&parts[idx].comp, sv, e) {
 		return false
 	}
-	return matchSelectorAncestors(parts, idx, sv, e)
+	return ss.matchSelectorAncestors(parts, idx, sv, e)
 }
 
-func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemID) bool {
+func (ss *stylesheetImpl) matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemID) bool {
 	if idx == 0 {
 		return true
 	}
@@ -319,7 +330,7 @@ func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemI
 		if p < 0 {
 			return false
 		}
-		return matchSelectorAt(parts, idx-1, sv, p)
+		return ss.matchSelectorAt(parts, idx-1, sv, p)
 	case combDescendant:
 		// Group the maximal contiguous combChild run parts[k..idx-1] as a single
 		// fixed-height ancestor block. Since k == 0 or parts[k].comb == combDescendant,
@@ -335,7 +346,7 @@ func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemI
 			cur := p
 			matchedRun := true
 			for j := idx - 1; j >= k; j-- {
-				if cur < 0 || !matchCompound(parts[j].comp, sv, cur) {
+				if cur < 0 || !ss.matchCompound(&parts[j].comp, sv, cur) {
 					matchedRun = false
 					break
 				}
@@ -346,7 +357,7 @@ func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemI
 			if !matchedRun {
 				continue
 			}
-			return matchSelectorAncestors(parts, k, sv, cur)
+			return ss.matchSelectorAncestors(parts, k, sv, cur)
 		}
 		return false
 	default:
@@ -354,7 +365,7 @@ func matchSelectorAncestors(parts []selectorPart, idx int, sv SceneView, e ElemI
 	}
 }
 
-func matchCompound(c compoundSelector, sv SceneView, e ElemID) bool {
+func (ss *stylesheetImpl) matchCompound(c *compoundSelector, sv SceneView, e ElemID) bool {
 	if c.root && sv.Parent(e) >= 0 {
 		return false
 	}
@@ -370,6 +381,11 @@ func matchCompound(c compoundSelector, sv SceneView, e ElemID) bool {
 			if !slices.Contains(elemClasses, want) {
 				return false
 			}
+		}
+	}
+	for i := range c.pseudos {
+		if !ss.matchPseudo(&c.pseudos[i], sv, e) {
+			return false
 		}
 	}
 	for _, attr := range c.attrs {

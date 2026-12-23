@@ -18,7 +18,8 @@ var knownTags = map[string]bool{
 	"svg": true, "g": true, "use": true,
 	"line": true, "rect": true, "circle": true, "ellipse": true,
 	"polyline": true, "polygon": true, "path": true,
-	"text": true, "tspan": true,
+	"text": true, "tspan": true, "textPath": true, "image": true,
+	"a": true, "switch": true, "#text": true,
 	"defs": true, "style": true, "title": true, "desc": true,
 	"linearGradient": true, "radialGradient": true, "stop": true,
 }
@@ -27,32 +28,31 @@ var knownTags = map[string]bool{
 type svgFunc func(c *parser, attrs []xml.Attr) error
 
 var (
+	// svgF reads the outermost <svg>.
 	svgF svgFunc = func(c *parser, attrs []xml.Attr) error {
+		if c.sawSVG {
+			return nil // one within it, whose viewport is its own
+		}
+		c.sawSVG = true
 		c.doc.viewBox = Rect{}
+		lc := lengthCtx{em: 16}
 		var width, height float64
-		var err error
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "viewBox":
-				err = c.readPoints(attr.Value)
-				if len(c.points) != 4 {
-					return errParamMismatch
+				if vb, ok := parseViewBox(attr.Value); ok {
+					c.doc.viewBox = vb
 				}
-				c.doc.viewBox.X = c.points[0]
-				c.doc.viewBox.Y = c.points[1]
-				c.doc.viewBox.W = c.points[2]
-				c.doc.viewBox.H = c.points[3]
 			case "width":
-				width, err = parseFloat(attr.Value, 64)
+				// A width such as 100% is one of the page's, which only the
+				// one drawing the document knows, and so none here.
+				width, _ = parseLength(attr.Value, lc, axisX)
 			case "height":
-				height, err = parseFloat(attr.Value, 64)
+				height, _ = parseLength(attr.Value, lc, axisY)
 			case "preserveAspectRatio":
 				if par, ok := parsePreserveAspectRatio(attr.Value); ok {
 					c.doc.aspect = par
 				}
-			}
-			if err != nil {
-				return err
 			}
 		}
 		if c.doc.viewBox.W == 0 {
@@ -68,6 +68,7 @@ var (
 		c.inGrad = true
 		c.grad = &rasterx.Gradient{Points: [5]float64{0, 0, 1, 0, 0},
 			IsRadial: false, Bounds: rasterx.Rect(c.doc.viewBox), Matrix: rasterx.Identity}
+		c.readGradUnits(attrs)
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "id":
@@ -75,13 +76,13 @@ var (
 					c.doc.grads[attr.Value] = c.grad
 				}
 			case "x1":
-				c.grad.Points[0], err = readFraction(attr.Value)
+				c.grad.Points[0], err = c.gradLength(attr.Value, axisX)
 			case "y1":
-				c.grad.Points[1], err = readFraction(attr.Value)
+				c.grad.Points[1], err = c.gradLength(attr.Value, axisY)
 			case "x2":
-				c.grad.Points[2], err = readFraction(attr.Value)
+				c.grad.Points[2], err = c.gradLength(attr.Value, axisX)
 			case "y2":
-				c.grad.Points[3], err = readFraction(attr.Value)
+				c.grad.Points[3], err = c.gradLength(attr.Value, axisY)
 			default:
 				err = c.readGradAttr(attr)
 			}
@@ -95,6 +96,7 @@ var (
 		c.inGrad = true
 		c.grad = &rasterx.Gradient{Points: [5]float64{0.5, 0.5, 0.5, 0.5, 0.5},
 			IsRadial: true, Bounds: rasterx.Rect(c.doc.viewBox), Matrix: rasterx.Identity}
+		c.readGradUnits(attrs)
 		var setFx, setFy bool
 		var err error
 		for _, attr := range attrs {
@@ -104,17 +106,17 @@ var (
 					c.doc.grads[attr.Value] = c.grad
 				}
 			case "r":
-				c.grad.Points[4], err = readFraction(attr.Value)
+				c.grad.Points[4], err = c.gradLength(attr.Value, axisDiag)
 			case "cx":
-				c.grad.Points[0], err = readFraction(attr.Value)
+				c.grad.Points[0], err = c.gradLength(attr.Value, axisX)
 			case "cy":
-				c.grad.Points[1], err = readFraction(attr.Value)
+				c.grad.Points[1], err = c.gradLength(attr.Value, axisY)
 			case "fx":
 				setFx = true
-				c.grad.Points[2], err = readFraction(attr.Value)
+				c.grad.Points[2], err = c.gradLength(attr.Value, axisX)
 			case "fy":
 				setFy = true
-				c.grad.Points[3], err = readFraction(attr.Value)
+				c.grad.Points[3], err = c.gradLength(attr.Value, axisY)
 			default:
 				err = c.readGradAttr(attr)
 			}

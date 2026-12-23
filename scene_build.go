@@ -21,6 +21,8 @@ type sceneBuilder struct {
 	sawLateStyle        bool
 	sawAdvancedCSSRules bool
 	sawText             bool
+	imageBudget         int   // pixels the document's images may still have
+	imageErr            error // of the first image that cannot be read
 }
 
 func newSceneBuilder(doc *Document) *sceneBuilder {
@@ -91,16 +93,23 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		kind = kindSymbol
 	case "linearGradient", "radialGradient", "stop":
 		kind = kindGradient
-	case "style", "title", "desc":
-		kind = kindNonRendered
 	default:
 		if parent >= 0 {
 			pk := b.sc.elems[parent].kind
 			if pk != kindRendered {
 				kind = pk
 			}
+			if b.sc.elems[parent].tag == "switch" && tag != "#text" && !b.switchTakes(parent, tag, attrs) {
+				kind = kindNonRendered
+			}
+		}
+		if neverRendered[tag] {
+			kind = kindNonRendered
 		}
 	}
+	lc := lengthCtx{em: 16}
+	lc.vw, lc.vh = b.sc.viewport(parent)
+	b.sc.lens = append(b.sc.lens, lc)
 
 	var geom geometry
 	var path rasterx.Path
@@ -114,7 +123,7 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		}
 		path = precompiledPath
 	} else {
-		geom, path = parseGeometry(tag, attrs)
+		geom, path = parseGeometry(tag, attrs, lc)
 	}
 	var geomPtr *geometry
 	if geom.kind != geomNone {
@@ -177,6 +186,12 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 			b.sc.patterns[id] = eid
 		}
 	}
+	if parent >= 0 && viewportTags[tag] {
+		b.setInner(eid, tag, attrs, lc)
+		if tag == "svg" {
+			b.sc.hasStaticSceneOnly = true
+		}
+	}
 	if tag == "svg" && parent < 0 {
 		for _, a := range attrs {
 			if a.Name.Local == "preserveAspectRatio" {
@@ -191,6 +206,9 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 	if tag == "symbol" {
 		b.sc.hasStaticSceneOnly = true
 	}
+	if (tag == "image" && kind != kindNonRendered || tag == "feImage") && b.imageErr == nil {
+		b.imageErr = b.loadImage(eid)
+	}
 	if tag == "text" {
 		b.sawText = true
 	}
@@ -198,6 +216,78 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		b.sawRenderedElem = true
 	}
 	return eid
+}
+
+// neverRendered are the elements that say something about a document, or
+// are used by others in it, but draw nothing where they stand.
+var neverRendered = map[string]bool{
+	"style": true, "title": true, "desc": true, "metadata": true, "script": true,
+	"filter": true, "view": true, "cursor": true, "color-profile": true,
+	"font": true, "font-face": true, "glyph": true, "missing-glyph": true,
+	"solidcolor": true, "hatch": true, "mesh": true, "handler": true, "listener": true,
+}
+
+// switchTakes reports whether tag is what the <switch> parent draws: the
+// first of its children that asks for nothing this cannot do.
+func (b *sceneBuilder) switchTakes(parent svganim.ElemID, tag string, attrs []xml.Attr) bool {
+	if !knownTags[tag] {
+		return false
+	}
+	for _, cid := range b.sc.elems[parent].children {
+		if c := &b.sc.elems[cid]; c.tag != "#text" && c.kind != kindNonRendered {
+			return false
+		}
+	}
+	for _, a := range attrs {
+		switch a.Name.Local {
+		case "requiredExtensions":
+			return false
+		case "systemLanguage":
+			en := false
+			for l := range strings.SplitSeq(a.Value, ",") {
+				l = strings.ToLower(strings.TrimSpace(l))
+				en = en || l == "en" || strings.HasPrefix(l, "en-")
+			}
+			if !en {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// viewportTags are the elements that make a viewport for their children.
+var viewportTags = map[string]bool{"svg": true, "symbol": true, "marker": true, "pattern": true}
+
+// setInner records the viewport eid makes: as large as its viewBox, or else
+// as its width and height.
+func (b *sceneBuilder) setInner(eid svganim.ElemID, tag string, attrs []xml.Attr, lc lengthCtx) {
+	w, h := lc.vw, lc.vh
+	for _, a := range attrs {
+		switch a.Name.Local {
+		case "viewBox":
+			if vb, ok := parseViewBox(a.Value); ok {
+				w, h = vb.W, vb.H
+				goto done
+			}
+		case "width":
+			if v, err := parseLength(a.Value, lc, axisX); err == nil && v > 0 && tag == "svg" {
+				w = v
+			}
+		case "height":
+			if v, err := parseLength(a.Value, lc, axisY); err == nil && v > 0 && tag == "svg" {
+				h = v
+			}
+		}
+	}
+done:
+	if w == lc.vw && h == lc.vh {
+		return
+	}
+	if b.sc.inner == nil {
+		b.sc.inner = make(map[svganim.ElemID][2]float64, 4)
+	}
+	b.sc.inner[eid] = [2]float64{w, h}
 }
 
 func (b *sceneBuilder) addTextData(s string) {
@@ -270,7 +360,10 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 			sc.hasStaticSceneOnly = true
 		}
 		resolveElementStylePatch(sc, svganim.ElemID(i), b.fallbackClasses)
+		sc.refitGeometry(svganim.ElemID(i))
 	}
+	sc.compileFilters()
+	sc.fitImages()
 	if !sc.hasStaticSceneOnly && sc.hasReachableSceneOnlyFeatures() {
 		sc.hasStaticSceneOnly = true
 	}
@@ -288,6 +381,23 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 		sc.doc.usesCurrentColor = true
 	}
 	return sc
+}
+
+// refitGeometry reads e's shape again where its style has a say in it: in
+// CSS geometry properties, and in the size of its font.
+func (sc *scene) refitGeometry(eid svganim.ElemID) {
+	e := &sc.elems[eid]
+	attrs := e.attrs
+	if e.spec != nil && e.spec.bits&pbGeometry != 0 {
+		attrs = append(slices.Clone(attrs), e.spec.extra.geom...)
+		sc.hasStaticSceneOnly = true
+	} else if e.geom == nil || sc.lens[eid].em == 16 || !geomNeedsContext(attrs) {
+		return
+	}
+	geom, path := parseGeometry(e.tag, attrs, sc.lens[eid])
+	if geom.kind != geomNone {
+		e.geom, e.path = &geom, path
+	}
 }
 
 // resolveGradients resolves <stop> styles (presentation attrs with var(), CSS
@@ -331,22 +441,23 @@ func resolveGradients(sc *scene, fallbackClasses map[string][]svganim.Decl) {
 	bases := make(map[string]rasterx.Gradient, len(gradElems))
 	for id, eid := range gradElems {
 		if g := sc.grads[id]; g != nil {
+			g.FocalR = sc.focalRadius(eid, g.Units)
 			cp := *g
 			if len(g.Stops) > 0 {
 				cp.Stops = slices.Clone(g.Stops)
 			}
 			bases[id] = cp
 		}
-		_ = eid
 	}
 
 	for id, eid := range gradElems {
-		href := elemHref(&sc.elems[eid])
-		if !strings.HasPrefix(href, "#") {
-			continue
-		}
 		g := sc.grads[id]
 		if g == nil {
+			continue
+		}
+		href := elemHref(&sc.elems[eid])
+		if !strings.HasPrefix(href, "#") {
+			sc.userGradDefaults(g, eid, parseGradFieldMask(&sc.elems[eid]))
 			continue
 		}
 		sc.hasStaticSceneOnly = true
@@ -418,6 +529,10 @@ func resolveGradients(sc *scene, fallbackClasses map[string][]svganim.Decl) {
 					resolved.Points[4] = base.Points[4]
 					hasMask |= gfR
 				}
+				if hasMask&gfFR == 0 && baseMask&gfFR != 0 {
+					resolved.FocalR = base.FocalR
+					hasMask |= gfFR
+				}
 			}
 			if len(resolved.Stops) == 0 && len(base.Stops) > 0 {
 				resolved.Stops = slices.Clone(base.Stops)
@@ -446,6 +561,7 @@ func resolveGradients(sc *scene, fallbackClasses map[string][]svganim.Decl) {
 			}
 		}
 		*g = resolved
+		sc.userGradDefaults(g, eid, hasMask)
 	}
 }
 
@@ -464,7 +580,47 @@ const (
 	gfFX
 	gfFY
 	gfR
+	gfFR
 )
+
+// userGradDefaults sets the geometry a gradient in user space leaves out,
+// which is a part of the viewport's; set are the fields given.
+func (sc *scene) userGradDefaults(g *rasterx.Gradient, eid svganim.ElemID, set gradFieldMask) {
+	if g.Units != rasterx.UserSpaceOnUse {
+		return
+	}
+	lc := sc.lens[eid]
+	def := func(i int, f gradFieldMask, v float64) {
+		if set&f == 0 {
+			g.Points[i] = v
+		}
+	}
+	if !g.IsRadial {
+		def(0, gfX1, 0)
+		def(1, gfY1, 0)
+		def(2, gfX2, lc.vw)
+		def(3, gfY2, 0)
+		return
+	}
+	def(0, gfCX, lc.vw/2)
+	def(1, gfCY, lc.vh/2)
+	def(4, gfR, lc.axis(axisDiag)/2)
+	def(2, gfFX, g.Points[0])
+	def(3, gfFY, g.Points[1])
+}
+
+// focalRadius is the fr of the gradient eid.
+func (sc *scene) focalRadius(eid svganim.ElemID, units rasterx.GradientUnits) float64 {
+	for _, a := range sc.elems[eid].attrs {
+		if a.Name.Local == "fr" {
+			if v, err := parseGradLength(a.Value, sc.lens[eid], axisDiag, units); err == nil && v > 0 && isFinite(v) {
+				sc.hasStaticSceneOnly = true
+				return v
+			}
+		}
+	}
+	return 0
+}
 
 func parseGradFieldMask(el *element) gradFieldMask {
 	var m gradFieldMask
@@ -494,6 +650,8 @@ func parseGradFieldMask(el *element) gradFieldMask {
 			m |= gfFY
 		case "r":
 			m |= gfR
+		case "fr":
+			m |= gfFR
 		}
 	}
 	return m
@@ -689,7 +847,7 @@ func (sc *scene) hasReachableSceneOnlyFeatures() bool {
 		eid := queue[0]
 		queue = queue[1:]
 		e := &sc.elems[eid]
-		isContainer := e.tag == "g" || e.tag == "svg" || e.tag == "marker" || (e.geom != nil && e.geom.kind == geomUse)
+		isContainer := e.tag == "g" || e.tag == "svg" || e.tag == "a" || e.tag == "switch" || e.tag == "marker" || (e.geom != nil && e.geom.kind == geomUse)
 		if sp := e.spec; sp != nil {
 			if sp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
 				return true

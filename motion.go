@@ -89,7 +89,7 @@ func (d *Document) Motion(from time.Duration, overrides Overrides) (*Motion, err
 	n := len(sc.elems)
 	m := &Motion{d: d, from: from, movers: make([]bool, n), flips: make([]bool, n), runAfter: make([]int, n)}
 	changing := make([]bool, n)
-	whole := false
+	whole, layered := false, false
 	for i := range sc.elems {
 		eid := svganim.ElemID(i)
 		e := &sc.elems[i]
@@ -108,6 +108,15 @@ func (d *Document) Motion(from time.Duration, overrides Overrides) (*Motion, err
 			whole = true
 		}
 		m.flips[i], m.movers[i] = flips, moves
+		layered = layered || flips || moves
+	}
+	if layered && !whole {
+		// Layers cannot be blended with those below them.
+		for i := range sc.elems {
+			if sp := sc.elems[i].spec; sp != nil && sp.bits&pbBlend != 0 && sp.extra.blend != rasterx.BlendNormal && sc.rendersUnderRoot(svganim.ElemID(i)) {
+				whole = true
+			}
+		}
 	}
 	if whole {
 		clear(m.movers)
@@ -187,7 +196,8 @@ func (m *Motion) flipWhatHoldsGroups() {
 			}
 			for a := sc.elems[i].parent; a >= 0; a = sc.elems[a].parent {
 				sp := sc.elems[a].spec
-				clips := sp != nil && sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit) != 0
+				clips := sp != nil && sp.bits&(pbClipPath|pbClipPathInherit|pbMask|pbMaskInherit|pbFilter|pbBlend|pbIsolate) != 0 ||
+					sc.elems[a].tag == "svg" && sc.elems[a].parent >= 0 && !sc.elems[a].overflows()
 				translucent := sp != nil && sp.bits&pbOpacity != 0 && sp.opacity < 1 && !m.movers[a]
 				if (clips || translucent) && !m.flips[a] {
 					m.flips[a] = true
@@ -380,6 +390,16 @@ func (m *Motion) Bounds(i int, opts *DrawOptions) (Rect, bool) {
 	found := false
 	for k := range fr.items {
 		it := &fr.items[k]
+		if it.kind == itemGroupBegin && fr.groups[it.scope].filter != nil && !fr.groups[it.scope].filter.empty {
+			f := fr.groups[it.scope].filter
+			b := f.visualBox()
+			for _, c := range [4][2]float64{{b.X, b.Y}, {b.X + b.W, b.Y}, {b.X, b.Y + b.H}, {b.X + b.W, b.Y + b.H}} {
+				x, y := f.world.Transform(c[0], c[1])
+				minX, minY, maxX, maxY = min(minX, x), min(minY, y), max(maxX, x), max(maxY, y)
+			}
+			found = true
+			continue
+		}
 		if it.kind != itemShape {
 			continue
 		}

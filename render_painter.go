@@ -79,6 +79,35 @@ type painter struct {
 	patPainter *painter
 	patTiles   map[patTileKey]*image.RGBA
 	patSpan    patternSpanPainter
+	imgSpan    imageSpan
+	// filters draws what a filter is applied to; see render_filter.go.
+	filters *painter
+	// filterWork is what is left of the pixels filters may go over in the
+	// draw call in progress.
+	filterWork *int64
+	filterLeft int64 // what filterWork is of the painter of the draw call
+}
+
+// aux makes c, which draws a part of what p draws, know the frame that is
+// drawn.
+func (p *painter) aux(c *painter) *painter {
+	c.frame, c.rootColor, c.currentColor = p.frame, p.rootColor, p.currentColor
+	c.filterWork = p.filterWork
+	return c
+}
+
+// endFrame lets go of what p and the painters under it keep of a frame.
+func (p *painter) endFrame() {
+	if p == nil {
+		return
+	}
+	clear(p.patTiles)
+	p.frame, p.rootColor, p.currentColor, p.filterWork = nil, nil, nil, nil
+	p.imgSpan = imageSpan{}
+	p.resetAlphaPool()
+	p.clips.endFrame()
+	p.filters.endFrame()
+	p.patPainter.endFrame()
 }
 
 // newPainter returns a painter of a width by height mask, placed at targ
@@ -146,6 +175,11 @@ func (p *painter) release() {
 	if p.patPainter != nil {
 		p.patPainter.release()
 	}
+	if p.filters != nil {
+		p.filters.release()
+	}
+	p.filterWork = nil
+	p.imgSpan = imageSpan{}
 	if p.union != nil {
 		p.union.Release()
 	}

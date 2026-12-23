@@ -111,11 +111,7 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		if ctx.aborted {
 			return svganim.Rect{}, false
 		}
-		m := rasterx.Identity.Translate(e.geom.x, e.geom.y)
-		if sc.elems[target].tag == "symbol" {
-			m = m.Mult(symbolFitMatrix(sc, e, &sc.elems[target]))
-		}
-		m = m.Mult(tm)
+		m := rasterx.Identity.Translate(e.geom.x, e.geom.y).Mult(tm).Mult(sc.viewportMatrix(target, eid))
 		minX, minY, maxX, maxY, ok := sc.subtreeBounds(target, m, stack, depth, true, ctx)
 		if ctx.aborted || !ok {
 			return svganim.Rect{}, false
@@ -123,28 +119,11 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
 	}
 	if e.tag == "text" {
-		ts := sc.staticTextStyle(eid)
-		if plain, ok := sc.isSimplePlainText(e, ts.preserveSpace); ok {
-			x, _ := textAttrNum(e.attrs, "x")
-			y, _ := textAttrNum(e.attrs, "y")
-			dx, _ := textAttrNum(e.attrs, "dx")
-			dy, _ := textAttrNum(e.attrs, "dy")
-			tl, _ := textAttrNum(e.attrs, "textLength")
-			key := textCacheKey{
-				x: x + dx, y: y + dy, textLength: tl, stretchGlyphs: textStretchGlyphs(e.attrs),
-				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
-				anchor: ts.anchor, baseline: ts.baseline, decoration: ts.decoration,
-				bold: ts.bold, italic: ts.italic, mono: ts.mono, serif: ts.serif,
-				preserveSpace: ts.preserveSpace,
-			}
-			p := sc.cachedSimpleTextPath(e, plain, key)
-			minX, minY, maxX, maxY, ok := pathBoundsTransformed(p, rasterx.Identity)
-			if !ok {
-				return svganim.Rect{}, false
-			}
-			return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
+		minX, minY, maxX, maxY, ok := sc.textBounds(eid, rasterx.Identity)
+		if !ok {
+			return svganim.Rect{}, false
 		}
-		return svganim.Rect{}, false
+		return svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
 	}
 	if e.geom != nil && e.geom.kind != geomNone {
 		minX, minY, maxX, maxY, ok := pathBoundsTransformed(e.path, rasterx.Identity)
@@ -169,7 +148,7 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 				continue
 			}
 		}
-		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" ||
+		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" || c.tag == "symbol" ||
 			c.kind == kindGradient || c.kind == kindNonRendered {
 			continue
 		}
@@ -180,7 +159,7 @@ func (sc *scene) computeLocalBounds(eid svganim.ElemID, stack []svganim.ElemID, 
 		if ctx.aborted {
 			return svganim.Rect{}, false
 		}
-		cx0, cy0, cx1, cy1, ok := sc.subtreeBounds(cid, cm, stack, depth, amplified, ctx)
+		cx0, cy0, cx1, cy1, ok := sc.subtreeBounds(cid, cm.Mult(sc.viewportMatrix(cid, -1)), stack, depth, amplified, ctx)
 		if ctx.aborted {
 			return svganim.Rect{}, false
 		}
@@ -238,32 +217,11 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 		if ctx.aborted {
 			return 0, 0, 0, 0, false
 		}
-		tm := m.Translate(e.geom.x, e.geom.y)
-		if sc.elems[target].tag == "symbol" {
-			tm = tm.Mult(symbolFitMatrix(sc, e, &sc.elems[target]))
-		}
-		tm = tm.Mult(lm)
+		tm := m.Translate(e.geom.x, e.geom.y).Mult(lm).Mult(sc.viewportMatrix(target, eid))
 		return sc.subtreeBounds(target, tm, stack, depth, true, ctx)
 	}
 	if e.tag == "text" {
-		ts := sc.staticTextStyle(eid)
-		if plain, ok := sc.isSimplePlainText(e, ts.preserveSpace); ok {
-			x, _ := textAttrNum(e.attrs, "x")
-			y, _ := textAttrNum(e.attrs, "y")
-			dx, _ := textAttrNum(e.attrs, "dx")
-			dy, _ := textAttrNum(e.attrs, "dy")
-			tl, _ := textAttrNum(e.attrs, "textLength")
-			key := textCacheKey{
-				x: x + dx, y: y + dy, textLength: tl, stretchGlyphs: textStretchGlyphs(e.attrs),
-				fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
-				anchor: ts.anchor, baseline: ts.baseline, decoration: ts.decoration,
-				bold: ts.bold, italic: ts.italic, mono: ts.mono, serif: ts.serif,
-				preserveSpace: ts.preserveSpace,
-			}
-			p := sc.cachedSimpleTextPath(e, plain, key)
-			return pathBoundsTransformed(p, m)
-		}
-		return 0, 0, 0, 0, false
+		return sc.textBounds(eid, m)
 	}
 	if e.geom != nil && e.geom.kind != geomNone {
 		return pathBoundsTransformed(e.path, m)
@@ -276,7 +234,7 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 			return 0, 0, 0, 0, false
 		}
 		c := &sc.elems[cid]
-		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" ||
+		if c.tag == "defs" || c.tag == "clipPath" || c.tag == "mask" || c.tag == "marker" || c.tag == "pattern" || c.tag == "symbol" ||
 			c.kind == kindGradient || c.kind == kindNonRendered {
 			continue
 		}
@@ -287,7 +245,7 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 		if ctx.aborted {
 			return 0, 0, 0, 0, false
 		}
-		cm := m.Mult(lm)
+		cm := m.Mult(lm).Mult(sc.viewportMatrix(cid, -1))
 		cx0, cy0, cx1, cy1, cok := sc.subtreeBounds(cid, cm, stack, depth, amplified, ctx)
 		if ctx.aborted {
 			return 0, 0, 0, 0, false
@@ -304,6 +262,16 @@ func (sc *scene) subtreeBounds(eid svganim.ElemID, m rasterx.Matrix2D, stack []s
 		return 0, 0, 0, 0, false
 	}
 	return minX, minY, maxX, maxY, ok
+}
+
+// viewportMatrix maps the content of eid, where it is a nested <svg> or a
+// <symbol>, into the user space around it; use is the <use> drawing it, or
+// -1.
+func (sc *scene) viewportMatrix(eid, use svganim.ElemID) rasterx.Matrix2D {
+	if e := &sc.elems[eid]; e.tag != "symbol" && (e.tag != "svg" || e.parent < 0 && use < 0) {
+		return rasterx.Identity
+	}
+	return sc.fitViewport(eid, use).content
 }
 
 func (sc *scene) staticRawTransformCtx(eid svganim.ElemID, depth int, amplified bool, ctx *boundsCtx) rasterx.Matrix2D {
@@ -323,11 +291,7 @@ func (sc *scene) resolveTransformValue(eid svganim.ElemID, v svganim.Value, tbox
 }
 
 func (sc *scene) resolveTransformValueCtx(eid svganim.ElemID, v svganim.Value, tbox transformBoxKind, depth int, amplified bool, bctx *boundsCtx) rasterx.Matrix2D {
-	vb := sc.doc.viewBox
-	ctx := svganim.EvalCtx{
-		Viewport: svganim.Rect{X: 0, Y: 0, W: vb.W, H: vb.H},
-		FontSize: 16,
-	}
+	ctx := sc.animCtx(eid)
 	if tbox == tbFillBox || tbox == tbStrokeBox {
 		ctx.FillBox = func() svganim.Rect { r, _ := sc.elemLocalBoundsCtx(eid, depth, amplified, bctx); return r }
 	}
@@ -336,10 +300,13 @@ func (sc *scene) resolveTransformValueCtx(eid svganim.ElemID, v svganim.Value, t
 
 func (sc *scene) staticLocalMatrixCtx(eid svganim.ElemID, depth int, amplified bool, ctx *boundsCtx) rasterx.Matrix2D {
 	sp := sc.elems[eid].spec
-	if sp == nil || sp.bits&pbTransform == 0 || sp.extra == nil {
+	if sp == nil || sp.bits&(pbTransform|pbTranslate|pbRotate|pbScale) == 0 || sp.extra == nil {
 		return rasterx.Identity
 	}
 	m := sc.staticRawTransformCtx(eid, depth, amplified, ctx)
+	if props, ok := sp.transformProps(sc.transformRefBox(eid, sp.extra.tbox, depth, amplified, ctx)); ok {
+		m = props.Mult(m)
+	}
 	if ctx != nil && ctx.aborted {
 		return rasterx.Identity
 	}
@@ -359,14 +326,24 @@ func (sc *scene) resolveOrigin(eid svganim.ElemID, origin [2]svganim.OriginAxis,
 	return sc.resolveOriginCtx(eid, origin, tbox, 0, false, nil)
 }
 
-func (sc *scene) resolveOriginCtx(eid svganim.ElemID, origin [2]svganim.OriginAxis, tbox transformBoxKind, depth int, amplified bool, ctx *boundsCtx) (ox, oy float64) {
-	var box svganim.Rect
-	switch tbox {
-	case tbFillBox, tbStrokeBox:
+// transformRefBox is the box eid's transform is relative to.
+func (sc *scene) transformRefBox(eid svganim.ElemID, tbox transformBoxKind, depth int, amplified bool, ctx *boundsCtx) (box svganim.Rect) {
+	if tbox == tbFillBox || tbox == tbStrokeBox {
 		box, _ = sc.elemLocalBoundsCtx(eid, depth, amplified, ctx)
-	default: // tbViewBox: CSS Transforms 1 defines reference box origin (0,0), size viewBox W×H.
-		box = svganim.Rect{X: 0, Y: 0, W: sc.doc.viewBox.W, H: sc.doc.viewBox.H}
+		return box
 	}
+	// CSS Transforms 1 defines reference box origin (0,0), size viewBox W×H.
+	return svganim.Rect{W: sc.lens[eid].vw, H: sc.lens[eid].vh}
+}
+
+// animCtx is what the values of eid's properties are relative to.
+func (sc *scene) animCtx(eid svganim.ElemID) svganim.EvalCtx {
+	lc := sc.lens[eid]
+	return svganim.EvalCtx{Viewport: svganim.Rect{W: lc.vw, H: lc.vh}, FontSize: lc.em}
+}
+
+func (sc *scene) resolveOriginCtx(eid svganim.ElemID, origin [2]svganim.OriginAxis, tbox transformBoxKind, depth int, amplified bool, ctx *boundsCtx) (ox, oy float64) {
+	box := sc.transformRefBox(eid, tbox, depth, amplified, ctx)
 	if origin[0].Unit == svganim.UnitPct {
 		ox = box.X + (origin[0].Val/100)*box.W
 	} else {

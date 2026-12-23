@@ -136,6 +136,7 @@ func (sc *scene) validateLimits() error {
 		return nil
 	}
 
+	useTarget := svganim.ElemID(-1)
 	walk = func(eid svganim.ElemID, world rasterx.Matrix2D, markers [3]string, inhClip, inhMask string, forceRender bool, depth int) error {
 		if eid < 0 || int(eid) >= len(sc.elems) {
 			return nil
@@ -147,7 +148,7 @@ func (sc *scene) validateLimits() error {
 			}
 		} else {
 			if e.kind == kindGradient || e.kind == kindNonRendered ||
-				e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" || e.tag == "pattern" {
+				e.tag == "defs" || e.tag == "clipPath" || e.tag == "mask" || e.tag == "marker" || e.tag == "pattern" || e.tag == "symbol" && eid != useTarget {
 				return nil
 			}
 		}
@@ -259,6 +260,7 @@ func (sc *scene) validateLimits() error {
 			if e.geom.x != 0 || e.geom.y != 0 {
 				useWorld = world.Translate(e.geom.x, e.geom.y)
 			}
+			useTarget = target // a <symbol> is drawn as one, and nowhere else
 			return walk(target, useWorld, markers, clipID, maskID, true, depth)
 		}
 

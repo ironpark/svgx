@@ -217,7 +217,7 @@ func (s *Document) flatPaths() ([]svgPath, bool) {
 	paths := make([]svgPath, len(fr.items))
 	for i := range fr.items {
 		it := &fr.items[i]
-		if it.kind != itemShape || !it.visible || it.isMarker || it.trim != (trimSpec{}) {
+		if it.kind != itemShape || !it.visible || it.isMarker || it.trim != (trimSpec{}) || it.style.fine != 0 {
 			return nil, false
 		}
 		paths[i] = svgPath{pathStyle: it.style, path: it.path}

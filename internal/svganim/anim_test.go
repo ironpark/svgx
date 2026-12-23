@@ -685,8 +685,8 @@ func TestCSSCascadeAndClassDecls(t *testing.T) {
 	_, sheet, diags := b.Compile(sc)
 
 	// Unsupported selectors should produce diags without breaking valid rules.
-	if len(diags) != 3 {
-		t.Errorf("expected 3 unsupported selector diags, got %d: %v", len(diags), diags)
+	if len(diags) != 1 {
+		t.Errorf("expected 1 unsupported selector diag, got %d: %v", len(diags), diags)
 	}
 
 	// Stored @media blocks (inactive by default).

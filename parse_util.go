@@ -14,33 +14,28 @@ import (
 	"github.com/ironpark/svgx/internal/rasterx"
 )
 
-// unitSuffixes are suffixes sometimes applied to the width and height attributes
-// of the svg element.
-var unitSuffixes = []string{"cm", "mm", "px", "pt"}
-
-// trimSuffixes removes unitSuffixes from any number that is not just numeric
-func trimSuffixes(a string) (b string) {
-	if a == "" || (a[len(a)-1] >= '0' && a[len(a)-1] <= '9') {
-		return a
-	}
-	b = a
-	for _, v := range unitSuffixes {
-		b = strings.TrimSuffix(b, v)
-	}
-	return
-}
-
-// parseFloat is a helper function that strips suffixes before passing to strconv.ParseFloat
+// parseFloat reads a number, or a length in units of a fixed size, which it
+// gives in user units. A length in relative units is read by parseLength.
 func parseFloat(s string, bitSize int) (float64, error) {
-	val := trimSuffixes(strings.TrimSpace(s))
-	return strconv.ParseFloat(val, bitSize)
+	s = strings.TrimSpace(s)
+	if s == "" || (s[len(s)-1] >= '0' && s[len(s)-1] <= '9') {
+		return strconv.ParseFloat(s, bitSize)
+	}
+	num, unit := splitUnit(s)
+	for _, u := range absoluteUnits {
+		if u.suffix == unit {
+			v, err := strconv.ParseFloat(strings.TrimSpace(num), bitSize)
+			return v * u.size, err
+		}
+	}
+	return strconv.ParseFloat(s, bitSize)
 }
 
 // splitOnCommaOrSpace returns a list of strings after splitting the input on comma and space delimiters
 func splitOnCommaOrSpace(s string) []string {
 	return strings.FieldsFunc(s,
 		func(r rune) bool {
-			return r == ',' || r == ' '
+			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f'
 		})
 }
 

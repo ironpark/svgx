@@ -5,9 +5,9 @@ package svgx
 
 import (
 	"encoding/xml"
-	"errors"
 	"math"
 	"slices"
+	"strings"
 
 	"golang.org/x/image/math/fixed"
 
@@ -26,6 +26,7 @@ const (
 	geomPolygon
 	geomPath
 	geomUse
+	geomImage
 )
 
 // geometry stores the parsed shape parameters for an element so that its path
@@ -45,7 +46,11 @@ type geometry struct {
 	points []float64
 	d      string
 	href   string
-	bad    bool // parse error on static geometry: the shape is skipped
+	img    *imageData // of an image, whose setRx and setRy say if it has a size
+	aspect preserveAspectRatio
+	// scale is what d is times, where it is not once.
+	scale float64
+	bad   bool // parse error on static geometry: the shape is skipped
 }
 
 func buildRect(dst *rasterx.Path, x, y, w, h, rx, ry float64, setRx, setRy bool) {
@@ -72,12 +77,15 @@ func buildEllipse(dst *rasterx.Path, cx, cy, rx, ry float64) {
 		return
 	}
 	px, py := cx+rx, cy
-	pts := [7]float64{rx, ry, 0.0, 1.0, 0.0, px, py}
 	dst.Start(fixed.Point26_6{
 		X: fixed.Int26_6(px * 64),
 		Y: fixed.Int26_6(py * 64),
 	})
-	rasterx.AddArc(pts[:], cx, cy, px, py, dst)
+	// Clockwise, from the right, as SVG has it: dashes and trims follow it.
+	half := [7]float64{rx, ry, 0, 0, 1, cx - rx, cy}
+	rasterx.AddArc(half[:], cx, cy, px, py, dst)
+	half[5] = px
+	rasterx.AddArc(half[:], cx, cy, cx-rx, cy, dst)
 	dst.Stop(true)
 }
 
@@ -110,13 +118,26 @@ func buildPoly(dst *rasterx.Path, pts []float64, closed bool) {
 	}
 }
 
-func buildPathString(dst *rasterx.Path, d string) error {
-	var pc pathParser
+func buildPathString(dst *rasterx.Path, d string, scale float64) error {
+	pc := pathParser{scale: scale}
 	err := pc.compilePath(d)
 	if len(pc.Path) > 0 {
 		*dst = append(*dst, pc.Path...)
 	}
 	return err
+}
+
+// scaled is g k times as big.
+func (g geometry) scaled(k float64) *geometry {
+	g.x, g.y, g.w, g.h = g.x*k, g.y*k, g.w*k, g.h*k
+	g.rx, g.ry = g.rx*k, g.ry*k
+	g.scale = k
+	pts := make([]float64, len(g.points))
+	for i, v := range g.points {
+		pts[i] = v * k
+	}
+	g.points = pts
+	return &g
 }
 
 func (g *geometry) buildInto(dst *rasterx.Path) {
@@ -134,12 +155,41 @@ func (g *geometry) buildInto(dst *rasterx.Path) {
 		buildPoly(dst, g.points, false)
 	case geomPolygon:
 		buildPoly(dst, g.points, true)
+	case geomImage:
+		if g.img != nil {
+			if box, _, ok := g.img.place(g.imageBox(), g.aspect); ok {
+				buildRect(dst, box.X, box.Y, box.W, box.H, 0, 0, false, false)
+			}
+		}
 	case geomPath:
-		_ = buildPathString(dst, g.d)
+		_ = buildPathString(dst, g.d, g.scale)
 	}
 }
 
-func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
+// geomAttrs are the attributes a shape is made from, all but href also
+// properties of CSS for the shapes that have them.
+var geomAttrs = map[string]bool{
+	"x": true, "y": true, "width": true, "height": true,
+	"cx": true, "cy": true, "r": true, "rx": true, "ry": true, "d": true,
+}
+
+// geomNeedsContext reports whether one of a shape's lengths depends on where
+// the shape stands: on its viewport or its font.
+func geomNeedsContext(attrs []xml.Attr) bool {
+	for _, a := range attrs {
+		switch a.Name.Local {
+		case "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2":
+			if isRelativeLength(a.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// parseGeometry reads the shape tag and attrs describe, its relative lengths
+// measured by lc, and compiles its path.
+func parseGeometry(tag string, attrs []xml.Attr, lc lengthCtx) (geometry, rasterx.Path) {
 	var g geometry
 	var err error
 	switch tag {
@@ -148,19 +198,17 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "x":
-				g.x, err = parseFloat(attr.Value, 64)
+				g.x, err = parseLength(attr.Value, lc, axisX)
 			case "y":
-				g.y, err = parseFloat(attr.Value, 64)
+				g.y, err = parseLength(attr.Value, lc, axisY)
 			case "width":
-				g.w, err = parseFloat(attr.Value, 64)
+				g.w, err = parseLength(attr.Value, lc, axisX)
 			case "height":
-				g.h, err = parseFloat(attr.Value, 64)
+				g.h, err = parseLength(attr.Value, lc, axisY)
 			case "rx":
-				g.rx, err = parseFloat(attr.Value, 64)
-				g.setRx = true
+				g.rx, g.setRx, err = parseRadius(attr.Value, lc, axisX)
 			case "ry":
-				g.ry, err = parseFloat(attr.Value, 64)
-				g.setRy = true
+				g.ry, g.setRy, err = parseRadius(attr.Value, lc, axisY)
 			}
 			if err != nil {
 				g.bad = true
@@ -176,34 +224,68 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "cx":
-				g.x, err = parseFloat(attr.Value, 64)
+				g.x, err = parseLength(attr.Value, lc, axisX)
 			case "cy":
-				g.y, err = parseFloat(attr.Value, 64)
+				g.y, err = parseLength(attr.Value, lc, axisY)
 			case "r":
-				g.rx, err = parseFloat(attr.Value, 64)
-				g.ry = g.rx
+				if tag == "circle" {
+					g.rx, err = parseLength(attr.Value, lc, axisDiag)
+					g.ry = g.rx
+				}
 			case "rx":
-				g.rx, err = parseFloat(attr.Value, 64)
+				if tag == "ellipse" {
+					g.rx, g.setRx, err = parseRadius(attr.Value, lc, axisX)
+				}
 			case "ry":
-				g.ry, err = parseFloat(attr.Value, 64)
+				if tag == "ellipse" {
+					g.ry, g.setRy, err = parseRadius(attr.Value, lc, axisY)
+				}
 			}
 			if err != nil {
 				g.bad = true
 				return g, nil
 			}
 		}
+		if tag == "ellipse" {
+			g.autoRadii()
+		}
+	case "image":
+		g.kind = geomImage
+		g.aspect = imageAspect(attrs)
+		for _, attr := range attrs {
+			auto := strings.EqualFold(strings.TrimSpace(attr.Value), "auto")
+			switch attr.Name.Local {
+			case "x":
+				g.x, err = parseLength(attr.Value, lc, axisX)
+			case "y":
+				g.y, err = parseLength(attr.Value, lc, axisY)
+			case "width":
+				if g.setRx = !auto; g.setRx {
+					g.w, err = parseLength(attr.Value, lc, axisX)
+				}
+			case "height":
+				if g.setRy = !auto; g.setRy {
+					g.h, err = parseLength(attr.Value, lc, axisY)
+				}
+			}
+			if err != nil {
+				g.bad = true
+				return g, nil
+			}
+		}
+		return g, nil // its path waits for its picture
 	case "line":
 		g.kind = geomLine
 		for _, attr := range attrs {
 			switch attr.Name.Local {
 			case "x1":
-				g.x, err = parseFloat(attr.Value, 64)
+				g.x, err = parseLength(attr.Value, lc, axisX)
 			case "y1":
-				g.y, err = parseFloat(attr.Value, 64)
+				g.y, err = parseLength(attr.Value, lc, axisY)
 			case "x2":
-				g.w, err = parseFloat(attr.Value, 64)
+				g.w, err = parseLength(attr.Value, lc, axisX)
 			case "y2":
-				g.h, err = parseFloat(attr.Value, 64)
+				g.h, err = parseLength(attr.Value, lc, axisY)
 			}
 			if err != nil {
 				g.bad = true
@@ -220,9 +302,10 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		for _, attr := range attrs {
 			if attr.Name.Local == "points" {
 				err = pc.readPoints(attr.Value)
-				if err == nil && len(pc.points)%2 != 0 {
-					err = errors.New("polygon has odd number of points")
-				}
+				// What was read before an error is drawn, and so is what
+				// comes before a coordinate without its pair.
+				pc.points = pc.points[:len(pc.points)&^1]
+				err = nil
 			}
 			if err != nil {
 				g.bad = true
@@ -238,6 +321,7 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 		for _, attr := range attrs {
 			if attr.Name.Local == "d" {
 				g.d = attr.Value
+				p = nil
 				var pc pathParser
 				err = pc.compilePath(attr.Value)
 				if len(pc.Path) > 0 {
@@ -264,9 +348,9 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 					g.href = attr.Value
 				}
 			case "x":
-				g.x, err = parseFloat(attr.Value, 64)
+				g.x, err = parseLength(attr.Value, lc, axisX)
 			case "y":
-				g.y, err = parseFloat(attr.Value, 64)
+				g.y, err = parseLength(attr.Value, lc, axisY)
 			}
 			if err != nil {
 				g.bad = true
@@ -298,6 +382,28 @@ func parseGeometry(tag string, attrs []xml.Attr) (geometry, rasterx.Path) {
 	p := make(rasterx.Path, 0, initCap)
 	g.buildInto(&p)
 	return g, p
+}
+
+// parseRadius reads a corner or ellipse radius, and whether it is given at
+// all: auto takes the other one's.
+func parseRadius(s string, lc lengthCtx, ax lengthAxis) (r float64, set bool, err error) {
+	if strings.EqualFold(strings.TrimSpace(s), "auto") {
+		return 0, false, nil
+	}
+	r, err = parseLength(s, lc, ax)
+	if err == nil && r < 0 {
+		return 0, false, nil // invalid, and so as if not given
+	}
+	return r, err == nil, err
+}
+
+// autoRadii gives an ellipse with one radius that one for both.
+func (g *geometry) autoRadii() {
+	if g.setRx && !g.setRy {
+		g.ry = g.rx
+	} else if g.setRy && !g.setRx {
+		g.rx = g.ry
+	}
 }
 
 // pathBoundsTransformed computes the exact axis-aligned bounding box of p

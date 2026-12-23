@@ -17,8 +17,8 @@ import (
 // they end in, has each marker's shapes drawn after it at the vertex it is
 // for: turned as the shape runs there (or as the marker's orient says),
 // sized by the shape's stroke and the marker's view box, with its refX and
-// refY on the vertex. Its shapes take their style from the default, as
-// they would from the marker's ancestors, not from the shape.
+// refY on the vertex. Its shapes take their style from the marker's
+// ancestors, not from the shape.
 
 // markerShapes are the elements markers may be put on.
 var markerShapes = map[string]bool{"path": true, "line": true, "polyline": true, "polygon": true}
@@ -56,8 +56,13 @@ func (pm *parsedMarker) recomputeScale() {
 	pm.sx, pm.sy, pm.tx, pm.ty = 1.0, 1.0, 0.0, 0.0
 }
 
+// markerLength reads a length of a marker's; refX and refY may be keywords.
+func markerLength(s string) (float64, error) {
+	return parseLength(s, lengthCtx{em: 16}, axisX)
+}
+
 func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
-	refX, refY, w, h := 0.0, 0.0, 3.0, 3.0
+	refXs, refYs, w, h := "", "", 3.0, 3.0
 	orient, strokeUnits := "0", true
 	var box [4]float64
 	boxN := 0
@@ -65,13 +70,13 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 	for _, a := range attrs {
 		switch a.Name.Local {
 		case "refX":
-			refX, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(a.Value), "px"), 64)
+			refXs = a.Value
 		case "refY":
-			refY, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(a.Value), "px"), 64)
+			refYs = a.Value
 		case "markerWidth":
-			w, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(a.Value), "px"), 64)
+			w, _ = markerLength(a.Value)
 		case "markerHeight":
-			h, _ = strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(a.Value), "px"), 64)
+			h, _ = markerLength(a.Value)
 		case "orient":
 			orient = strings.TrimSpace(a.Value)
 		case "markerUnits":
@@ -93,8 +98,6 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 		}
 	}
 	pm := parsedMarker{
-		refX:        refX,
-		refY:        refY,
 		w:           w,
 		h:           h,
 		viewBox:     Rect{X: box[0], Y: box[1], W: box[2], H: box[3]},
@@ -103,6 +106,8 @@ func parseMarkerAttrs(attrs []xml.Attr) parsedMarker {
 		strokeUnits: strokeUnits,
 	}
 	pm.recomputeScale()
+	b := pm.box()
+	pm.refX, pm.refY = symbolRef(refXs, b.X, b.W), symbolRef(refYs, b.Y, b.H)
 	switch orient {
 	case "auto":
 		pm.orientKind = markerOrientAuto
@@ -136,6 +141,20 @@ func (pm *parsedMarker) place(shapeWorld rasterx.Matrix2D, v vertex, first bool,
 		angle = pm.angleRad
 	}
 	return shapeWorld.Translate(v.x, v.y).Rotate(angle).Scale(sx, sy).Translate(-pm.refX, -pm.refY)
+}
+
+// box is the marker's viewport, in the user space of its content.
+func (pm *parsedMarker) box() Rect {
+	b := Rect{W: pm.w, H: pm.h}
+	if pm.hasViewBox && pm.sx > 0 && pm.sy > 0 {
+		b = Rect{X: pm.viewBox.X - pm.tx/pm.sx, Y: pm.viewBox.Y - pm.ty/pm.sy, W: pm.w / pm.sx, H: pm.h / pm.sy}
+	}
+	return b
+}
+
+// overflows reports whether e shows what is outside its viewport.
+func (e *element) overflows() bool {
+	return e.spec != nil && e.spec.bits&pbOverflow != 0 && e.spec.extra.overflowVisible
 }
 
 // vertex is where a marker goes, and the way the shape runs there, in

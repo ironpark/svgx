@@ -37,6 +37,9 @@ type elemLazy struct {
 	boundsDone atomic.Bool
 	localBox   svganim.Rect
 	hasBounds  bool
+	fineOnce   sync.Once
+	fine       rasterx.Path // see finePath
+	fineLens   *lengthTable
 	textOnce   sync.Once
 	textKey    textCacheKey
 	textPath   rasterx.Path
@@ -103,6 +106,17 @@ type smilRecord struct {
 	inDefs bool
 }
 
+// viewport is the size of the viewport eid's children stand in.
+func (sc *scene) viewport(eid svganim.ElemID) (w, h float64) {
+	if v, ok := sc.inner[eid]; ok {
+		return v[0], v[1]
+	}
+	if eid < 0 || int(eid) >= len(sc.lens) || (sc.elems[eid].parent < 0 && sc.elems[eid].tag == "svg") {
+		return sc.doc.viewBox.W, sc.doc.viewBox.H
+	}
+	return sc.lens[eid].vw, sc.lens[eid].vh
+}
+
 type scene struct {
 	doc          *Document
 	elems        []element
@@ -131,6 +145,17 @@ type scene struct {
 	pathCacheMu    sync.RWMutex
 	pathCache      map[string]rasterx.Path
 	pathCacheBytes int
+
+	filters map[string]*filterSpec
+	images  map[svganim.ElemID]*imageData // by <image> or <feImage>
+	// usesContext is set where a paint is context-fill or context-stroke.
+	usesContext bool
+
+	// lens is, by element, what its relative lengths are measured by.
+	lens []lengthCtx
+	// inner is the viewport of an element's children, where it is another
+	// than its own: that of a nested <svg>, a <symbol>, and the like.
+	inner map[svganim.ElemID][2]float64
 
 	usesCurrentColor    bool
 	gradHasCurrentColor bool

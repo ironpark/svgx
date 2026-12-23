@@ -12,6 +12,9 @@ import (
 
 var whiteNRGBA = color.NRGBA{0xff, 0xff, 0xff, 0xff}
 
+// whitePaint is what clips are drawn with. Making it anew would allocate.
+var whitePaint = paint{color: whiteNRGBA}
+
 // scopeClip rasterizes the clipPath or mask scope at scopeIdx into a clipResult
 // (cached in clips[scopeIdx]), reusing p's alpha mask pool and turning
 // integer axis-aligned rect clipPaths into Scanner.SetClip with no mask.
@@ -212,7 +215,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 	if p.clips == nil {
 		p.clips = newPainter(0, 0, nil, image.Rectangle{})
 	}
-	c := p.clips
+	c := p.aux(p.clips)
 	c.dasher.SetBounds(b.Dx(), b.Dy())
 	c.dasher.ShareDrawBudget(p.dasher)
 	c.scanner.Targ = b
@@ -232,7 +235,7 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, nil, image.Rectangle{}
 		regStyle := defaultStyle
 		regStyle.m = sc.regWorld
-		regStyle.fillerColor = paint{color: whiteNRGBA}
+		regStyle.fillerColor = whitePaint
 		drawPath(c, &regStyle, p.regPath, 1, t, clipResult{}, trimSpec{}, nil)
 		area = area.Intersect(c.scanner.Touched)
 	}
@@ -249,14 +252,18 @@ func scopeClip(p *painter, fr *frame, clips []clipResult, scopeIdx int32, t rast
 		renderItemRange(c, fr, clips, items, 0, len(items), 1, t, b)
 		c.scanner.Dest = nil
 		mask = p.allocAlpha(area, false)
-		// Premultiplied sRGB luminance.
-		rasterx.LuminanceAlpha(mask.Pix, dst.Pix)
+		if sc.maskAlpha {
+			rasterx.AlphaOf(mask.Pix, dst.Pix)
+		} else {
+			// Premultiplied sRGB luminance.
+			rasterx.LuminanceAlpha(mask.Pix, dst.Pix)
+		}
 		if hasRegMask {
 			regAlpha := p.allocAlpha(area, true)
 			c.scanner.Dest, c.scanner.DestAlpha, c.scanner.Touched = nil, regAlpha, image.Rectangle{}
 			regStyle := defaultStyle
 			regStyle.m = sc.regWorld
-			regStyle.fillerColor = paint{color: whiteNRGBA}
+			regStyle.fillerColor = whitePaint
 			drawPath(c, &regStyle, p.regPath, 1, t, clipResult{}, trimSpec{}, nil)
 			c.scanner.DestAlpha = nil
 			rasterx.MulAlpha(mask.Pix, regAlpha.Pix)

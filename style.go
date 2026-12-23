@@ -23,6 +23,11 @@ type pathStyle struct {
 	lineCap                           rasterx.CapFunc
 	lineJoin                          rasterx.JoinMode
 	m                                 rasterx.Matrix2D // current transform
+	order                             paintOrder
+	// fine is how many times bigger than in the user space the path is; 0
+	// is once. m makes it smaller again.
+	fine       float64
+	nonScaling bool // the stroke is as wide in pixels as in the document
 	// markers are the ids of the markers at a shape's start, its inner
 	// vertices and its end; see marker.go.
 	markers [3]string
@@ -40,10 +45,22 @@ type paint struct {
 	patID   string
 	patIdx  int32 // 1-based index into frame.patterns (0 means none)
 	current bool
+	context contextKind
+	img     *imagePaint
 }
 
+// contextKind is a paint of the element a marker, or the content of a
+// <use>, is drawn for.
+type contextKind uint8
+
+const (
+	contextNone contextKind = iota
+	contextFill
+	contextStroke
+)
+
 func (p paint) none() bool {
-	return !p.current && p.color == nil && p.grad == nil && p.patID == "" && p.patIdx == 0
+	return !p.current && p.color == nil && p.grad == nil && p.patID == "" && p.patIdx == 0 && p.context == contextNone && p.img == nil
 }
 
 // currentColorSentinel is placed in rasterx.GradStop.StopColor for stops with
@@ -55,11 +72,12 @@ func (currentColorSentinel) RGBA() (r, g, b, a uint32) { return 0, 0, 0, 0xffff 
 var currentColorMark color.Color = currentColorSentinel{}
 
 // defaultStyle sets the default pathStyle to fill black, winding rule,
-// full opacity, no stroke, ButtCap line end and Bevel line connect.
+// full opacity, no stroke, and of a stroke, once one is given, 1 wide with
+// butt caps and miter joins, as SVG has it.
 var defaultStyle = pathStyle{
-	fillOpacity: 1.0, lineOpacity: 1.0, lineWidth: 2.0, miterLimit: 4.0,
+	fillOpacity: 1.0, lineOpacity: 1.0, lineWidth: 1.0, miterLimit: 4.0,
 	useNonZeroWinding: true, nonZeroClip: true, fillerColor: paint{color: color.NRGBA{0x00, 0x00, 0x00, 0xff}},
-	lineCap: rasterx.ButtCap, lineJoin: rasterx.Bevel, m: rasterx.Identity,
+	lineCap: rasterx.ButtCap, lineJoin: rasterx.Miter, m: rasterx.Identity,
 }
 
 // rootColorMarker stands for the currentColor a draw call is given, in a frame

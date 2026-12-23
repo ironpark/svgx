@@ -33,6 +33,8 @@ const (
 	combNone       combinator = iota
 	combDescendant            // ' '
 	combChild                 // '>'
+	combNext                  // '+'
+	combLater                 // '~'
 )
 
 type attrOp uint8
@@ -61,6 +63,9 @@ type compoundSelector struct {
 	id        string
 	classes   []string
 	attrs     []attrSelector
+	pseudos   []pseudoClass
+	// pseudoSpec is the specificity pseudos add.
+	pseudoSpec specificity
 }
 
 type selectorPart struct {
@@ -71,12 +76,17 @@ type selectorPart struct {
 type cssSelector struct {
 	parts []selectorPart
 	spec  specificity
+	// sibling is set where a part looks at an element's siblings. hits are
+	// then the elements matched, a bit each; see siblingMatcher.
+	sibling bool
+	hits    []uint64
 }
 
 type cssRule struct {
 	selectors []cssSelector
 	decls     []Decl
 	order     int
+	layer     int32 // index in the stylesheet's layers, 0 for none
 }
 
 type rawKeyframeStop struct {
@@ -120,6 +130,9 @@ type stylesheetImpl struct {
 	keyframes   map[string]*cssKeyframesRule
 	mediaBlocks []mediaBlock
 	nextOrder   int
+	layers      cssLayers
+	layer       int32 // that being parsed
+	positions   []siblingPos
 
 	indexed   bool
 	byID      map[string][]selectorRef
@@ -229,7 +242,6 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 
 		// At-rule
 		if src[i] == '@' {
-			atStart := i
 			i++
 			nameStart := i
 			for i < n && !isCSSSpace(src[i]) && src[i] != '{' && src[i] != ';' && src[i] != '(' {
@@ -261,7 +273,14 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 				if i < n {
 					i++ // skip ';'
 				}
-				_ = atStart
+				if atName == "layer" {
+					// Names layers ahead, for their order.
+					for _, name := range splitTopLevelComma(prelude) {
+						if name = strings.TrimSpace(name); name != "" {
+							ss.layers.open(ss.layer, name)
+						}
+					}
+				}
 				continue
 			}
 
@@ -274,17 +293,33 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 				i = n
 			}
 
+			nested := func() {
+				if depth >= maxCSSNestingDepth {
+					if diags != nil {
+						*diags = append(*diags, Diag{Elem: -1, Message: "CSS @media nesting depth limit exceeded"})
+					}
+					return
+				}
+				ss.parseStrippedCSSInto(body, rulesDst, kfDst, diags, depth+1)
+			}
 			switch atName {
+			case "supports":
+				if supports(prelude) {
+					nested()
+				}
+			case "layer":
+				outer := ss.layer
+				ss.layer = ss.layers.open(outer, prelude)
+				nested()
+				ss.layer = outer
 			case "keyframes", "-webkit-keyframes":
 				kf := parseKeyframesBlock(prelude, body)
 				if kf != nil && kf.name != "" {
 					kfDst[kf.name] = kf
 				}
 			case "media":
-				if depth >= maxCSSNestingDepth {
-					if diags != nil {
-						*diags = append(*diags, Diag{Elem: -1, Message: "CSS @media nesting depth limit exceeded"})
-					}
+				if depth >= maxCSSNestingDepth || MediaMatches(prelude) {
+					nested()
 				} else if kind, val, ok := parseStoredMediaQuery(prelude); ok {
 					mb := mediaBlock{
 						kind:      kind,
@@ -296,7 +331,7 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 				}
 				// Other @media blocks are skipped leniently.
 			default:
-				// @supports, @font-face, etc. skipped leniently.
+				// @font-face, etc. skipped leniently.
 			}
 			continue
 		}
@@ -342,6 +377,7 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 			selectors: sels,
 			decls:     decls,
 			order:     ss.nextOrder,
+			layer:     ss.layer,
 		})
 		ss.nextOrder++
 	}
@@ -733,6 +769,7 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 	i := 0
 	n := len(raw)
 	nextComb := combNone
+	sibling := false
 
 	for i < n {
 		// Skip whitespace and check for combinators.
@@ -744,11 +781,19 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 		if i >= n {
 			break
 		}
-		if raw[i] == '>' {
-			if len(parts) == 0 || nextComb == combChild {
+		if raw[i] == '>' || raw[i] == '+' || raw[i] == '~' {
+			if len(parts) == 0 {
 				return cssSelector{}, false
 			}
-			nextComb = combChild
+			switch raw[i] {
+			case '>':
+				nextComb = combChild
+			case '+':
+				nextComb = combNext
+			case '~':
+				nextComb = combLater
+			}
+			sibling = sibling || nextComb != combChild
 			i++
 			for i < n && isCSSSpace(raw[i]) {
 				i++
@@ -764,22 +809,16 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 		}
 
 		// Parse one compound selector: optional (tag | *) followed by any number of (.class | #id | [attr...]).
-		comp, consumed, ok := parseCompoundSelector(raw[i:])
-		if !ok || consumed == 0 {
+		comp, consumed, ok := parseCompoundSelector(raw[i:], 0)
+		if !ok || consumed == 0 || comp.never() {
 			return cssSelector{}, false
 		}
 		i += consumed
 
-		if comp.id != "" {
-			spec.id++
-		}
-		spec.class += len(comp.classes) + len(comp.attrs)
-		if comp.root {
-			spec.class++
-		}
-		if comp.tag != "" {
-			spec.typ++
-		}
+		cs := comp.specificity()
+		spec.id += cs.id
+		spec.class += cs.class
+		spec.typ += cs.typ
 		parts = append(parts, selectorPart{comb: nextComb, comp: comp})
 		nextComb = combNone
 	}
@@ -787,10 +826,13 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 	if len(parts) == 0 || nextComb != combNone {
 		return cssSelector{}, false
 	}
-	return cssSelector{parts: parts, spec: spec}, true
+	if sibling && len(parts) > 64 {
+		return cssSelector{}, false
+	}
+	return cssSelector{parts: parts, spec: spec, sibling: sibling}, true
 }
 
-func parseCompoundSelector(s string) (compoundSelector, int, bool) {
+func parseCompoundSelector(s string, depth int) (compoundSelector, int, bool) {
 	var comp compoundSelector
 	i := 0
 	n := len(s)
@@ -807,7 +849,7 @@ func parseCompoundSelector(s string) (compoundSelector, int, bool) {
 	// Zero or more .class, #id, or [attr...] simple selectors.
 	for i < n {
 		c := s[i]
-		if isCSSSpace(c) || c == '>' {
+		if isCSSSpace(c) || c == '>' || c == '+' || c == '~' {
 			break
 		}
 		switch c {
@@ -840,18 +882,26 @@ func parseCompoundSelector(s string) (compoundSelector, int, bool) {
 			comp.attrs = append(comp.attrs, attr)
 		case ':':
 			i++
-			pseudo, nextI, ok := parseCSSIdent(s, i)
-			if !ok || !strings.EqualFold(pseudo, "root") {
+			if name, nextI, ok := parseCSSIdent(s, i); ok && strings.EqualFold(name, "root") {
+				i = nextI
+				comp.root = true
+				continue
+			}
+			p, spec, nextI, ok := parsePseudo(s, i, depth)
+			if !ok {
 				return compoundSelector{}, 0, false
 			}
 			i = nextI
-			comp.root = true
+			comp.pseudos = append(comp.pseudos, p)
+			comp.pseudoSpec.id += spec.id
+			comp.pseudoSpec.class += spec.class
+			comp.pseudoSpec.typ += spec.typ
 		default:
 			return compoundSelector{}, 0, false
 		}
 	}
 
-	if !comp.universal && !comp.root && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 {
+	if !comp.universal && !comp.root && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 && len(comp.pseudos) == 0 {
 		return compoundSelector{}, 0, false
 	}
 	return comp, i, true

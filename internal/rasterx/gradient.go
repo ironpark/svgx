@@ -43,6 +43,9 @@ type (
 	// in order of their offsets.
 	Gradient struct {
 		Points [5]float64
+		// FocalR is the radius, around the focus, a radial gradient starts
+		// at.
+		FocalR float64
 		Stops  []GradStop
 		// Bounds is the box, in the user space GetColorFunctionUS is
 		// given, an ObjectBoundingBox gradient is drawn in.
@@ -145,6 +148,7 @@ type (
 		r      float64
 		gx, gy float64
 		den    float64
+		fr     float64
 	}
 )
 
@@ -152,6 +156,7 @@ const (
 	gradSpanLinear gradSpanKind = iota
 	gradSpanRadialCentered
 	gradSpanRadialFocal
+	gradSpanTwoCircles
 )
 
 // BuildGradTable decodes g's stops at opacity into a reusable GradTable.
@@ -353,6 +358,32 @@ func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint16, alphaMask []uint8, x0,
 			blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
 		}
 
+	case gradSpanTwoCircles:
+		for i, ma := range mask {
+			am := uint32(255)
+			if alphaMask != nil {
+				am = uint32(alphaMask[i])
+			}
+			if ma == 0 || am == 0 {
+				continue
+			}
+			fx := float64(x0+i) + 0.5
+			t, ok := sp.between((float64(fx*toGrad.A)+fyC)+toGrad.E, (float64(fx*toGrad.B)+fyD)+toGrad.F)
+			if !ok {
+				continue
+			}
+			c := st.colorAt(t, &seg)
+			if am < 255 {
+				c = color.RGBA64{
+					R: uint16(uint32(c.R) * am / 255),
+					G: uint16(uint32(c.G) * am / 255),
+					B: uint16(uint32(c.B) * am / 255),
+					A: uint16(uint32(c.A) * am / 255),
+				}
+			}
+			blendOne(pix[4*i:4*i+4:4*i+4], uint32(ma), c)
+		}
+
 	case gradSpanRadialFocal:
 		if alphaMask == nil && allOpaque {
 			gradRadialFocalOpaqueRow(sp, pix, mask, x0, fyC, fyD)
@@ -397,6 +428,37 @@ func (sp *GradSpan) BlendSpan(pix []uint8, mask []uint16, alphaMask []uint8, x0,
 	}
 }
 
+// between is how far x, y is from the circle around the focus to the outer
+// one: the greatest t whose circle, on the way from one to the other, it is
+// on. It is on none where the circles do not reach.
+func (sp *GradSpan) between(x, y float64) (float64, bool) {
+	cdx, cdy, dr := sp.cx-sp.fx, sp.cy-sp.fy, sp.r-sp.fr
+	pdx, pdy := x-sp.fx, y-sp.fy
+	a := float64(cdx*cdx) + float64(cdy*cdy) - float64(dr*dr)
+	b := float64(pdx*cdx) + float64(pdy*cdy) + float64(sp.fr*dr)
+	c := float64(pdx*pdx) + float64(pdy*pdy) - float64(sp.fr*sp.fr)
+	if math.Abs(a) < 1e-12 {
+		if b == 0 {
+			return 0, false
+		}
+		t := c / (2 * b)
+		return t, sp.fr+float64(t*dr) >= 0
+	}
+	disc := float64(b*b) - float64(a*c)
+	if disc < 0 {
+		return 0, false
+	}
+	disc = math.Sqrt(disc)
+	t1, t2 := (b+disc)/a, (b-disc)/a
+	if t1 < t2 {
+		t1, t2 = t2, t1
+	}
+	if sp.fr+float64(t1*dr) >= 0 {
+		return t1, true
+	}
+	return t2, sp.fr+float64(t2*dr) >= 0
+}
+
 // At evaluates the gradient color at pixel (xi, yi).
 func (sp *GradSpan) At(xi, yi int) color.RGBA64 {
 	x, y := sp.toGrad.Transform(float64(xi)+0.5, float64(yi)+0.5)
@@ -411,6 +473,10 @@ func (sp *GradSpan) At(xi, yi int) color.RGBA64 {
 		dy := y - sp.cy
 		r2 := sp.r * sp.r
 		return sp.table.colorAt(math.Sqrt(float64(dx*dx/r2)+float64((dy*dy)/r2)), &seg)
+	case gradSpanTwoCircles:
+		if t, ok := sp.between(x, y); ok {
+			return sp.table.colorAt(t, &seg)
+		}
 	case gradSpanRadialFocal:
 		dx, dy := x/sp.r-sp.fx, y/sp.r-sp.fy
 		gd := float64(sp.gx*dx) + float64(sp.gy*dy)
@@ -469,6 +535,13 @@ func (g *Gradient) FillSpan(dst *GradSpan, table *GradTable, opacity float64, ob
 		if r == 0 {
 			// SVG 1.1 §13.2.3: r == 0 paints a single color using the final stop.
 			return ColorPaint(table.last)
+		}
+		if fr := g.FocalR; fr > 0 {
+			*dst = GradSpan{
+				table: table, kind: gradSpanTwoCircles, toGrad: toGrad,
+				cx: cx, cy: cy, fx: fx, fy: fy, r: r, fr: fr,
+			}
+			return Paint{Span: dst}
 		}
 		if cx == fx && cy == fy {
 			*dst = GradSpan{

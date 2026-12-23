@@ -7,7 +7,10 @@ It combines a hardened, heavily extended SVG engine (originally forked from `srw
 ## Features
 
 - **Pure Go, minimal dependencies**: only depends on `golang.org/x/image` (no cgo, no GPU).
-- **SVG 1.1 subset**: paths (including compact arc flags), basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `<text>` / `<tspan>` (glyph outlines with CSS font styling, custom `FontSet` registration and optional OS-fallback disabling, `italic`/`oblique`, `text-anchor`, `dominant-baseline`/`alignment-baseline`, `text-decoration`, `letter-spacing`, `textLength`/`lengthAdjust`, `x`/`y`/`dx`/`dy` lists, `xml:space="preserve"`/`white-space`), groups, `<defs>`, `<symbol>`, forward-referenced `<use>`, `preserveAspectRatio` (on `<svg>`, `<symbol>`, `<pattern>`, `<marker>`), transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread, `href`/`xlink:href` template inheritance, `<stop style>` and CSS rules with `var()`), `<pattern>` paint servers (`userSpaceOnUse` and `objectBoundingBox`, `patternTransform`, `viewBox`, `href` inheritance, bilinear sampling under rotation/scaling), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, CSS stylesheets (including `:root`, CSS custom properties / `var()`, and attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags), and non-fatal `Document.Diagnostics()`.
+- **SVG 1.1 and parts of SVG 2**: paths (including compact arc flags), basic shapes (`rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`), `<text>` / `<tspan>` / `<textPath>` (glyph outlines with CSS font styling, custom `FontSet` registration and optional OS-fallback disabling, `italic`/`oblique`, `text-anchor`, `dominant-baseline`/`alignment-baseline`, `text-decoration`, `letter-spacing`, `word-spacing`, `text-transform`, `baseline-shift`, `writing-mode`, `textLength`/`lengthAdjust`, `x`/`y`/`dx`/`dy`/`rotate` lists, `xml:space="preserve"`/`white-space`), groups, `<a>`, `<switch>`, `<defs>`, nested `<svg>`, `<symbol>`, forward-referenced `<use>`, `preserveAspectRatio` (on `<svg>`, `<symbol>`, `<pattern>`, `<marker>`), transforms, linear and radial gradients (`objectBoundingBox` and `userSpaceOnUse`, pad/reflect/repeat spread, `href`/`xlink:href` template inheritance, `<stop style>` and CSS rules with `var()`), `<pattern>` paint servers (`userSpaceOnUse` and `objectBoundingBox`, `patternTransform`, `viewBox`, `href` inheritance, bilinear sampling under rotation/scaling), isolated group opacity and group masks, `fill-rule` / `clip-rule`, geometric-union and nested `<clipPath>` / `<mask>` (`objectBoundingBox` and `userSpaceOnUse`, explicit `<mask>` regions, `inherit`), `<marker>`, inline styles, CSS stylesheets (including `:root`, CSS custom properties / `var()`, and attribute selectors `[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i`/`s` flags, sibling combinators `+` and `~`, `:nth-child()` and its kin, `:is()`, `:where()`, `:not()`, `@media`, `@supports`, `@layer`), and non-fatal `Document.Diagnostics()`.
+- **Filters and compositing**: `<filter>` with every SVG 1.1 primitive and `feDropShadow` (`feImage` from data URIs only), CSS filter functions (`blur()`, `drop-shadow()`, `hue-rotate()`, ...), `mix-blend-mode`, `isolation`, `mask-type`, and CSS shapes in `clip-path` (`circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()`, `path()`).
+- **Images**: `<image>` with an embedded PNG, JPEG or GIF (`data:` URI), `preserveAspectRatio` and `image-rendering`.
+- **CSS values**: absolute and relative lengths (`px`, `pt`, `pc`, `in`, `cm`, `mm`, `q`, `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `%`) and `calc()`, `min()`, `max()`, `clamp()`; geometry properties (`x`, `r`, `d`, ...); `translate`, `rotate`, `scale`; `paint-order`, `vector-effect: non-scaling-stroke`, `context-fill` / `context-stroke`; `inherit`, `initial`, `unset`, `revert`; colors in `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`.
 - **SMIL & CSS animations**: `<animate>`, `<animateTransform>`, `<animateMotion>`, `<set>`, CSS `@keyframes`, CSS `linear()` easing, `%`/`em`/`rem` units in animated `stroke-dasharray`, animated `href` / `xlink:href` on `<use>`, animated `<marker>` references and placement attributes (`refX`, `refY`, `markerWidth`, `markerHeight`, `orient`, `markerUnits`, `viewBox`), and timeline queries (`Animated`, `Timeline`, `NextChange`).
 - **Programmatic overrides**: override transforms (`Translate`, `Rotate`, `Scale`, `Skew`, `Pivot`, `Matrix`), paint (`Fill`, `Stroke`, `Color`, `currentColor`), opacity, visibility, stroke dashes, normalized arc-length stroke trimming (`Trim`), and `<text>` content (`Text`) by element ID, plus runtime CSS custom property overrides via `DrawOptions.Vars`, without mutating the parsed `Document`.
 - **Concurrency & pooling**: `*Document` is immutable and goroutine-safe (`Draw`); stateful `*Renderer` reuses scratch buffers for per-frame rendering.
@@ -107,13 +110,22 @@ if err := restored.UnmarshalBinary(data); err != nil { // reads v1, v2, and v3
 
 - an element it does not know, where elements are drawn (one inside `<defs>` or a `<clipPath>`, `<mask>` or `<marker>` is passed over);
 - a style value it cannot read (`fill="notacolor"`, `opacity="abc"`, `transform="bogus(1)"`), on any element it knows, whether that element is drawn or only kept in `<defs>`;
-- a `fill` or `stroke` naming a paint server the document does not have. One defined further down the document is found.
+- a `fill` or `stroke` naming a paint server the document does not have. One defined further down the document is found;
+- an `<image>` outside the document, or in a format it cannot read. Nothing is ever loaded from a file or the network.
+
+What SVG says is not drawn is passed over: `<title>`, `<metadata>`, `<script>`, elements of other namespaces such as an editor's, and the children `<switch>` does not take. A reference to a missing filter, clip path or mask is ignored, as browsers do.
 
 Malformed path data (`d="..."`) is parsed gracefully up to the invalid segment rather than failing `Parse`.
 
 Notable unsupported features include:
 
-- `<filter>`, `<image>`, `<foreignObject>`, `<switch>`, `<script>`, `<a>`
+- `<foreignObject>` (but in a `<switch>` with something else to draw), scripts, and interaction (`:hover`)
+- SVG images in an `<image>`, and `<feImage>` of an element
+- `BackgroundImage`, `FillPaint` and `StrokePaint` as filter inputs, which are clear
+- media queries of the size of the screen, which never match
+- bidirectional text and shaping (ligatures, Arabic, Indic scripts)
+
+A path's coordinates are kept in 64ths of a user unit; where units are large on the picture, as in a `viewBox` of `0 0 1 1`, shapes are made finer. Text is not, so give it a font size of more than a few units.
 
 ## License
 

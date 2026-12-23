@@ -286,7 +286,8 @@ func TestParseChecksStyleEverywhere(t *testing.T) {
 		{"paint server defined later", `<rect width="8" height="8" fill="url(#g)"/><defs><linearGradient id="g"><stop offset="0" stop-color="#00f"/></linearGradient></defs>`, false},
 		{"paint server later in defs", `<defs><rect id="a" width="8" height="8" fill="url(#g)"/><linearGradient id="g"><stop offset="0" stop-color="#00f"/></linearGradient></defs><use href="#a"/>`, false},
 		{"unknown element in defs", `<defs><filter id="f"><feGaussianBlur stdDeviation="2" flood-opacity="abc"/></filter></defs><rect width="8" height="8"/>`, false},
-		{"unknown element drawn", `<filter id="f"/>`, true},
+		{"unknown element drawn", `<foreignObject width="8" height="8"/>`, true},
+		{"filter where it is drawn", `<filter id="f"/>`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, err := svgx.Parse(strings.NewReader(wrap(tc.body)))

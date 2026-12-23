@@ -4,6 +4,7 @@
 package svgx
 
 import (
+	"encoding/xml"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
@@ -138,52 +139,117 @@ func (p preserveAspectRatio) fitMatrix2D(vb svganim.Rect, dstW, dstH float64) ra
 	return rasterx.Identity.Translate(tx, ty).Scale(sx, sy).Translate(-vb.X, -vb.Y)
 }
 
-// symbolFitMatrix returns the viewBox-to-viewport matrix for <use href="#sym">.
-func symbolFitMatrix(sc *scene, useElem, symElem *element) rasterx.Matrix2D {
-	var vb svganim.Rect
-	var hasVB bool
+// parseViewBox reads a viewBox attribute, which has to have an area.
+func parseViewBox(s string) (Rect, bool) {
+	var pp pathParser
+	if err := pp.readPoints(s); err != nil || len(pp.points) != 4 || !(pp.points[2] > 0 && pp.points[3] > 0) {
+		return Rect{}, false
+	}
+	return Rect{X: pp.points[0], Y: pp.points[1], W: pp.points[2], H: pp.points[3]}, true
+}
+
+// viewportFit is where a nested <svg> or a <symbol> stands: its viewport, a
+// box in the user space around it, and what maps its content there.
+type viewportFit struct {
+	box     Rect
+	content rasterx.Matrix2D // from the content's user space into the one around it
+	clip    bool             // what overflows the box is not drawn
+}
+
+// fitViewport places the <svg> or <symbol> eid, in the size the <use> that
+// draws it gives, if one does (use is -1 where none does). An <svg> without a
+// size, or a <symbol>, is as large as the viewport around it.
+func (sc *scene) fitViewport(eid, use svganim.ElemID) viewportFit {
+	e := &sc.elems[eid]
+	lc := sc.lens[eid]
+	at := lc
+	if use >= 0 {
+		at = sc.lens[use]
+	}
+	f := viewportFit{box: Rect{W: at.vw, H: at.vh}, content: rasterx.Identity, clip: true}
+	if sp := e.spec; sp != nil && sp.bits&pbOverflow != 0 {
+		f.clip = !sp.extra.overflowVisible
+	}
+	var vb, refX, refY = Rect{}, "", ""
+	hasVB := false
 	var par preserveAspectRatio
-	for _, a := range symElem.attrs {
+	size := func(a xml.Attr, lc lengthCtx) {
 		switch a.Name.Local {
-		case "viewBox":
-			var pp pathParser
-			if err := pp.readPoints(a.Value); err == nil && len(pp.points) == 4 && pp.points[2] > 0 && pp.points[3] > 0 {
-				vb = svganim.Rect{X: pp.points[0], Y: pp.points[1], W: pp.points[2], H: pp.points[3]}
-				hasVB = true
+		case "width":
+			if v, err := parseLength(a.Value, lc, axisX); err == nil && v >= 0 && isFinite(v) {
+				f.box.W = v
 			}
+		case "height":
+			if v, err := parseLength(a.Value, lc, axisY); err == nil && v >= 0 && isFinite(v) {
+				f.box.H = v
+			}
+		}
+	}
+	for _, a := range e.attrs {
+		switch a.Name.Local {
+		case "x":
+			if v, err := parseLength(a.Value, lc, axisX); err == nil && isFinite(v) {
+				f.box.X = v
+			}
+		case "y":
+			if v, err := parseLength(a.Value, lc, axisY); err == nil && isFinite(v) {
+				f.box.Y = v
+			}
+		case "viewBox":
+			vb, hasVB = parseViewBox(a.Value)
 		case "preserveAspectRatio":
 			if p, ok := parsePreserveAspectRatio(a.Value); ok {
 				par = p
 			}
+		case "refX":
+			refX = a.Value
+		case "refY":
+			refY = a.Value
+		default:
+			size(a, lc)
 		}
 	}
-	if !hasVB {
-		return rasterx.Identity
-	}
-	w, h := vb.W, vb.H
-	hasW, hasH := false, false
-	for _, a := range useElem.attrs {
-		switch a.Name.Local {
-		case "width":
-			if v, pct, ok := parsePatternCoord(a.Value); ok && v > 0 {
-				if pct {
-					v *= sc.doc.viewBox.W
-				}
-				w, hasW = v, true
-			}
-		case "height":
-			if v, pct, ok := parsePatternCoord(a.Value); ok && v > 0 {
-				if pct {
-					v *= sc.doc.viewBox.H
-				}
-				h, hasH = v, true
-			}
+	if e.spec != nil && e.spec.bits&pbGeometry != 0 {
+		for _, a := range e.spec.extra.geom {
+			size(a, lc)
 		}
 	}
-	if !hasW && hasH {
-		w = vb.W * (h / vb.H)
-	} else if hasW && !hasH {
-		h = vb.H * (w / vb.W)
+	if use >= 0 {
+		for _, a := range sc.elems[use].attrs {
+			size(a, at)
+		}
 	}
-	return par.fitMatrix2D(vb, w, h)
+	f.content = rasterx.Identity.Translate(f.box.X, f.box.Y)
+	inner := Rect{W: f.box.W, H: f.box.H}
+	if hasVB {
+		f.content = f.content.Mult(par.fitMatrix2D(svganim.Rect(vb), f.box.W, f.box.H))
+		inner = vb
+	}
+	if e.tag == "symbol" && (refX != "" || refY != "") {
+		x := symbolRef(refX, inner.X, inner.W)
+		y := symbolRef(refY, inner.Y, inner.H)
+		dx, dy := f.content.Transform(x, y)
+		f.box.X -= dx
+		f.box.Y -= dy
+		f.content = rasterx.Identity.Translate(-dx, -dy).Mult(f.content)
+	}
+	return f
+}
+
+// symbolRef reads a refX or refY: a length, or a place in the box from at,
+// size long.
+func symbolRef(s string, at, size float64) float64 {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "left", "top":
+		return at
+	case "center":
+		return at + float64(size/2)
+	case "right", "bottom":
+		return at + size
+	}
+	v, err := parseLength(s, lengthCtx{vw: size, em: 16}, axisX)
+	if err != nil || !isFinite(v) {
+		return 0
+	}
+	return v
 }

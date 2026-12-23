@@ -191,6 +191,13 @@ func parseColorImpl(raw string) ([4]float64, PaintKind, error) {
 		return c, PaintColor, nil
 	}
 
+	if c, ok, err := parseColor4(low); ok {
+		if err != nil {
+			return [4]float64{}, PaintNone, err
+		}
+		return c, PaintColor, nil
+	}
+
 	return [4]float64{}, PaintNone, errors.New("unknown color: " + raw)
 }
 
@@ -719,8 +726,14 @@ func parseOpacity(s string) (float64, error) {
 	return v, nil
 }
 
-// parseLength parses a numeric length with optional unit.
-// Per spec §2.2 (q4) & §3, legacy suffixes cm/mm/pt are stripped without conversion.
+// absoluteUnits are the absolute units of length, in pixels.
+var absoluteUnits = []struct {
+	name string
+	px   float64
+}{{"px", 1}, {"pt", 96.0 / 72}, {"pc", 16}, {"in", 96}, {"cm", 96 / 2.54}, {"mm", 96 / 25.4}, {"q", 96 / 101.6}}
+
+// parseLength parses a numeric length with optional unit. Absolute units are
+// converted to pixels.
 func parseLength(s string) (float64, UnitKind, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -729,6 +742,7 @@ func parseLength(s string) (float64, UnitKind, error) {
 	low := strings.ToLower(s)
 	var numStr string
 	var unit UnitKind
+	scale := 1.0
 	switch {
 	case strings.HasSuffix(low, "%"):
 		numStr, unit = s[:len(s)-1], UnitPct
@@ -736,18 +750,20 @@ func parseLength(s string) (float64, UnitKind, error) {
 		numStr, unit = s[:len(s)-3], UnitRem
 	case strings.HasSuffix(low, "em"):
 		numStr, unit = s[:len(s)-2], UnitEm
-	case strings.HasSuffix(low, "px"):
-		numStr, unit = s[:len(s)-2], UnitPx
-	case strings.HasSuffix(low, "cm"), strings.HasSuffix(low, "mm"), strings.HasSuffix(low, "pt"):
-		numStr, unit = s[:len(s)-2], UnitNone
 	default:
 		numStr, unit = s, UnitNone
+		for _, u := range absoluteUnits {
+			if strings.HasSuffix(low, u.name) {
+				numStr, unit, scale = s[:len(s)-len(u.name)], UnitPx, u.px
+				break
+			}
+		}
 	}
 	v, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, UnitNone, errors.New("invalid length: " + s)
 	}
-	return v, unit, nil
+	return v * scale, unit, nil
 }
 
 func parseDasharray(s string) (Value, error) {

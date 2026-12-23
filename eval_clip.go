@@ -4,7 +4,6 @@
 package svgx
 
 import (
-	"image/color"
 	"math"
 	"slices"
 
@@ -69,20 +68,11 @@ func (ev *evaluator) pushClipScope(defElem svganim.ElemID, isMask bool, refWorld
 	defClipID := ""
 	defMaskID := ""
 
-	rootColor := ev.opts.currentColor
-	if rootColor == nil {
-		rootColor = color.NRGBA{0, 0, 0, 0xff}
-	}
-	clipState := defaultEvalState(refWorld, rootColor, -1)
+	clipState := ev.defState(defElem, refWorld, -1)
+	ev.fr.scopes[scopeIdx].maskAlpha = sp != nil && sp.bits&pbMaskType != 0 && sp.extra.maskAlpha
 	elemOpacity := 1.0
 	if sp != nil {
 		displayNone = sp.bits&pbDisplay != 0 && sp.displayNone
-		if sp.bits&pbFillRule != 0 {
-			clipState.style.useNonZeroWinding = sp.nonZeroFill
-		}
-		if sp.bits&pbClipRule != 0 {
-			clipState.style.nonZeroClip = sp.nonZeroClip
-		}
 		if isMask && sp.bits&pbOpacity != 0 {
 			elemOpacity = sp.opacity
 		}
@@ -187,7 +177,7 @@ func (ev *evaluator) pushClipScope(defElem svganim.ElemID, isMask bool, refWorld
 			ev.fr.scopes[scopeIdx].regH = rh
 			ev.fr.scopes[scopeIdx].regWorld = regWorld
 		} else {
-			vb := sc.doc.viewBox
+			vb := sc.animCtx(defElem).Viewport
 			if pm.hasExplicitRect || (vb.W > 0 && vb.H > 0) {
 				rx := pm.x.resolveUser(vb.W)
 				ry := pm.y.resolveUser(vb.H)

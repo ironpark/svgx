@@ -5,7 +5,6 @@ package svgx
 
 import (
 	"encoding/xml"
-	"image/color"
 	"math"
 	"os"
 	"runtime"
@@ -88,6 +87,64 @@ type textStyle struct {
 	mono          bool
 	serif         bool
 	preserveSpace bool
+	vertical      bool
+	transform     textTransform
+	wordSpacing   float64
+	shift         float64 // of the baseline, up
+}
+
+// plain reports whether text in ts is one line of glyphs as they come, as
+// buildTextPath sets it.
+func (ts *textStyle) plain() bool {
+	return !ts.vertical && ts.transform == transformNone && ts.wordSpacing == 0 && ts.shift == 0
+}
+
+// apply sets in ts what sp says of text.
+func (ts *textStyle) apply(sp *stylePatch) {
+	if sp == nil || sp.extra == nil {
+		return
+	}
+	ex := sp.extra
+	if sp.bits&pbFontSize != 0 {
+		ts.fontSize = ex.fontSize
+	}
+	if sp.bits&pbFontWeight != 0 {
+		ts.bold = ex.fontBold
+	}
+	if sp.bits&pbFontStyle != 0 {
+		ts.italic = ex.fontItalic
+	}
+	if sp.bits&pbFontFamily != 0 {
+		ts.mono = ex.fontMono
+		ts.serif = ex.fontSerif
+	}
+	if sp.bits&pbLetterSpacing != 0 {
+		ts.letterSpacing = ex.letterSpacing
+	}
+	if sp.bits&pbWordSpacing != 0 {
+		ts.wordSpacing = ex.wordSpacing
+	}
+	if sp.bits&pbTextAnchor != 0 {
+		ts.anchor = ex.textAnchor
+	}
+	if sp.bits&pbDominantBaseline != 0 {
+		ts.baseline = ex.baseline
+	}
+	if sp.bits&pbTextDecoration != 0 {
+		ts.decoration = ex.decoration
+	}
+	if sp.bits&pbWhiteSpace != 0 {
+		ts.preserveSpace = ex.preserveSpace
+	}
+	if sp.bits&pbTextTransform != 0 {
+		ts.transform = ex.textTransform
+	}
+	if sp.bits&pbWritingMode != 0 {
+		ts.vertical = ex.vertical
+	}
+	if sp.bits&pbBaselineShift != 0 {
+		ts.shift += ex.baselineShift // it is around the text's, not instead
+	}
 }
 
 var defaultTextStyle = textStyle{
@@ -302,10 +359,6 @@ type textGlyphPos struct {
 type textLayoutOpts struct {
 	fonts         *FontSet
 	stretchGlyphs bool
-	xList         []float64
-	yList         []float64
-	dxList        []float64
-	dyList        []float64
 }
 
 func baselineOffsetY(f *sfnt.Font, buf *sfnt.Buffer, fontSize float64, bl textBaseline) float64 {
@@ -391,18 +444,6 @@ func buildTextPath(dst *rasterx.Path, text string, x, y, textLength float64, ts 
 			}
 			penX += ts.letterSpacing
 		}
-		if count > 0 && count < len(opts.xList) {
-			penX = opts.xList[count] - x
-		}
-		if count > 0 && count < len(opts.yList) {
-			penY = opts.yList[count] + baselineOffsetY(primary, &buf, ts.fontSize, ts.baseline)
-		}
-		if count < len(opts.dxList) {
-			penX += opts.dxList[count]
-		}
-		if count < len(opts.dyList) {
-			penY += opts.dyList[count]
-		}
 		glyphs = append(glyphs, textGlyphPos{font: f, gid: gid, x: penX, y: penY, upem: upem})
 		if adv, err := f.GlyphAdvance(&buf, gid, ppem, xfont.HintingNone); err == nil {
 			penX += (float64(adv) / 64.0) * (ts.fontSize / upem)
@@ -436,7 +477,6 @@ func buildTextPath(dst *rasterx.Path, text string, x, y, textLength float64, ts 
 		startX = x - totalW
 	}
 
-	const obliqueTan = 0.21255656 // tan(12°)
 	for _, g := range glyphs {
 		ppem := fixed.I(int(g.upem))
 		segs, err := g.font.LoadGlyph(&buf, g.gid, ppem, nil)
@@ -454,88 +494,86 @@ func buildTextPath(dst *rasterx.Path, text string, x, y, textLength float64, ts 
 			}
 			return rasterx.ToFixedP(gx+dx, gy+dy)
 		}
-		inContour := false
-		for _, seg := range segs {
-			switch seg.Op {
-			case sfnt.SegmentOpMoveTo:
-				if inContour {
-					dst.Stop(true)
-				}
-				dst.Start(pt(seg.Args[0]))
-				inContour = true
-			case sfnt.SegmentOpLineTo:
-				dst.Line(pt(seg.Args[0]))
-			case sfnt.SegmentOpQuadTo:
-				dst.QuadBezier(pt(seg.Args[0]), pt(seg.Args[1]))
-			case sfnt.SegmentOpCubeTo:
-				dst.CubeBezier(pt(seg.Args[0]), pt(seg.Args[1]), pt(seg.Args[2]))
-			}
-		}
-		if inContour {
-			dst.Stop(true)
-		}
+		appendGlyph(dst, segs, pt)
 	}
 
 	if ts.decoration != 0 && totalW > 0 {
-		upem := float64(primary.UnitsPerEm())
-		if upem > 0 {
-			ppem := fixed.I(int(primary.UnitsPerEm()))
-			if m, err := primary.Metrics(&buf, ppem, xfont.HintingNone); err == nil {
-				sc := ts.fontSize / upem
-				ascent := (float64(m.Ascent) / 64.0) * sc
-				descent := (float64(m.Descent) / 64.0) * sc
-				xHeight := (float64(m.XHeight) / 64.0) * sc
-				thick := max(1.0, ts.fontSize/16.0)
-				if ts.decoration&decorUnderline != 0 {
-					appendTextDecorRect(dst, startX, startX+totalW, baseY+max(thick*0.5, descent*0.35), thick)
-				}
-				if ts.decoration&decorLineThrough != 0 {
-					appendTextDecorRect(dst, startX, startX+totalW, baseY-xHeight*0.55, thick)
-				}
-				if ts.decoration&decorOverline != 0 {
-					appendTextDecorRect(dst, startX, startX+totalW, baseY-ascent, thick)
-				}
-			}
-		}
+		appendDecorations(dst, &buf, primary, &ts, startX, startX+totalW, baseY)
 	}
 	return totalW
 }
 
-func textAttrNum(attrs []xml.Attr, name string) (float64, bool) {
-	for _, a := range attrs {
-		if a.Name.Local == name && a.Name.Space == "" {
-			s := strings.TrimSpace(strings.ReplaceAll(a.Value, ",", " "))
-			first, _, _ := strings.Cut(s, " ")
-			return parseTextLengthVal(first, 16)
-		}
+// appendDecorations draws the lines of ts's decoration from x0 to x1 for a
+// baseline at y.
+func appendDecorations(dst *rasterx.Path, buf *sfnt.Buffer, f *sfnt.Font, ts *textStyle, x0, x1, y float64) {
+	upem := float64(f.UnitsPerEm())
+	if upem <= 0 {
+		return
 	}
-	return 0, false
+	m, err := f.Metrics(buf, fixed.I(int(f.UnitsPerEm())), xfont.HintingNone)
+	if err != nil {
+		return
+	}
+	sc := ts.fontSize / upem
+	ascent := (float64(m.Ascent) / 64.0) * sc
+	descent := (float64(m.Descent) / 64.0) * sc
+	xHeight := (float64(m.XHeight) / 64.0) * sc
+	thick := max(1.0, ts.fontSize/16.0)
+	if ts.decoration&decorUnderline != 0 {
+		appendTextDecorRect(dst, x0, x1, y+max(thick*0.5, descent*0.35), thick)
+	}
+	if ts.decoration&decorLineThrough != 0 {
+		appendTextDecorRect(dst, x0, x1, y-xHeight*0.55, thick)
+	}
+	if ts.decoration&decorOverline != 0 {
+		appendTextDecorRect(dst, x0, x1, y-ascent, thick)
+	}
 }
 
-func parseTextLengthVal(v string, em float64) (float64, bool) {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0, false
+// fontSizes are the font sizes that have a name.
+var fontSizes = map[string]float64{
+	"xx-small": 9, "x-small": 10, "small": 13, "medium": 16, "large": 18,
+	"x-large": 24, "xx-large": 32, "xxx-large": 48,
+}
+
+// parseFontSize reads a font size, relative to em, the size around it.
+func parseFontSize(v string, em float64) (float64, bool) {
+	low := strings.ToLower(strings.TrimSpace(v))
+	if sz, ok := fontSizes[low]; ok {
+		return sz, true
 	}
-	unit := 1.0
-	low := strings.ToLower(v)
-	switch {
-	case strings.HasSuffix(low, "px"):
-		v = v[:len(v)-2]
-	case strings.HasSuffix(low, "pt"):
-		v, unit = v[:len(v)-2], 4.0/3
-	case strings.HasSuffix(low, "rem"):
-		v, unit = v[:len(v)-3], 16
-	case strings.HasSuffix(low, "em"):
-		v, unit = v[:len(v)-2], em
-	case strings.HasSuffix(low, "%"):
-		return 0, false
+	switch low {
+	case "smaller":
+		return em / 1.2, true
+	case "larger":
+		return em * 1.2, true
 	}
-	f, err := parseFloat(strings.TrimSpace(v), 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0, false
+	// A percentage is of the size around it, as an em is.
+	sz, err := parseLength(low, lengthCtx{vw: em, em: em}, axisX)
+	return sz, err == nil && sz > 0 && isFinite(sz)
+}
+
+type textTransform uint8
+
+const (
+	transformNone textTransform = iota
+	transformUpper
+	transformLower
+	transformCapitalize
+)
+
+func parseTextTransform(v string) (textTransform, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "none":
+		return transformNone, true
+	case "uppercase":
+		return transformUpper, true
+	case "lowercase":
+		return transformLower, true
+	case "capitalize":
+		return transformCapitalize, true
 	}
-	return f * unit, true
+	return transformNone, false
 }
 
 func isMonoFontFamily(v string) bool {
@@ -543,29 +581,6 @@ func isMonoFontFamily(v string) bool {
 	return strings.Contains(v, "mono") || strings.Contains(v, "menlo") ||
 		strings.Contains(v, "consolas") || strings.Contains(v, "courier") ||
 		strings.Contains(v, "fira code") || strings.Contains(v, "jetbrains")
-}
-
-func textAttrNumList(attrs []xml.Attr, name string) []float64 {
-	for _, a := range attrs {
-		if a.Name.Local == name && a.Name.Space == "" {
-			s := strings.ReplaceAll(a.Value, ",", " ")
-			fields := strings.Fields(s)
-			if len(fields) == 0 {
-				return nil
-			}
-			out := make([]float64, 0, len(fields))
-			for _, f := range fields {
-				if v, ok := parseTextLengthVal(f, 16); ok {
-					out = append(out, v)
-				}
-			}
-			if len(out) == 0 {
-				return nil
-			}
-			return out
-		}
-	}
-	return nil
 }
 
 func textStretchGlyphs(attrs []xml.Attr) bool {
@@ -658,13 +673,10 @@ func parseFontShorthand(v string, curSize float64) (size float64, bold, italic, 
 	sizeIdx := -1
 	for i, tok := range tokens {
 		sizePart, _, _ := strings.Cut(tok, "/")
-		low := strings.ToLower(sizePart)
-		hasUnit := strings.HasSuffix(low, "px") || strings.HasSuffix(low, "pt") ||
-			strings.HasSuffix(low, "em") || strings.HasSuffix(low, "rem")
-		if !hasUnit {
-			continue
+		if n := len(sizePart); n == 0 || sizePart[n-1] >= '0' && sizePart[n-1] <= '9' {
+			continue // a weight: a size has a unit or a name
 		}
-		if f, okLen := parseTextLengthVal(sizePart, curSize); okLen && f > 0 {
+		if f, okLen := parseFontSize(sizePart, curSize); okLen {
 			sizeIdx = i
 			size = f
 			break
@@ -790,209 +802,144 @@ func (sc *scene) cachedSimpleTextPath(e *element, text string, key textCacheKey)
 	return p
 }
 
-// evalText evaluates a <text> element (and any nested <tspan> children) and
-// emits one or more shape drawItems into ev.destItems.
-func (ev *evaluator) evalText(eid svganim.ElemID, e *element, st evalState, ov *NodeOverride) {
+// textKey is what the outline of a plain text depends on, but for its
+// characters.
+func (sc *scene) textKey(eid svganim.ElemID, ts *textStyle) (key textCacheKey, ok bool) {
+	e := &sc.elems[eid]
+	key = textCacheKey{
+		fontSize: ts.fontSize, letterSpacing: ts.letterSpacing,
+		anchor: ts.anchor, baseline: ts.baseline, decoration: ts.decoration,
+		bold: ts.bold, italic: ts.italic, mono: ts.mono, serif: ts.serif,
+		preserveSpace: ts.preserveSpace, stretchGlyphs: textStretchGlyphs(e.attrs),
+	}
+	if !ts.plain() {
+		return key, false
+	}
+	lc := sc.lens[eid]
+	lc.em = ts.fontSize
+	for _, a := range e.attrs {
+		if a.Name.Space != "" {
+			continue
+		}
+		ax, to := axisX, (*float64)(nil)
+		switch a.Name.Local {
+		case "x", "dx":
+			to = &key.x
+		case "y", "dy":
+			ax, to = axisY, &key.y
+		case "textLength":
+			to = &key.textLength
+		case "rotate":
+			return key, false
+		default:
+			continue
+		}
+		l, err := parseLengthList(a.Value, lc, ax)
+		if err != nil || len(l) == 0 {
+			continue
+		}
+		if len(l) > 1 || !isFinite(l[0]) {
+			return key, false
+		}
+		*to += l[0]
+	}
+	return key, true
+}
+
+// textBounds is the static box of the <text> eid.
+func (sc *scene) textBounds(eid svganim.ElemID, m rasterx.Matrix2D) (minX, minY, maxX, maxY float64, ok bool) {
+	ts := sc.staticTextStyle(eid)
+	if key, plain := sc.textKey(eid, &ts); plain {
+		if s, ok := sc.isSimplePlainText(&sc.elems[eid], ts.preserveSpace); ok {
+			return pathBoundsTransformed(sc.cachedSimpleTextPath(&sc.elems[eid], s, key), m)
+		}
+	}
+	minX, minY = math.Inf(1), math.Inf(1)
+	maxX, maxY = math.Inf(-1), math.Inf(-1)
+	for _, r := range sc.layoutText(eid, ts, nil, func(id svganim.ElemID) *stylePatch { return sc.elems[id].spec }) {
+		if x0, y0, x1, y1, has := pathBoundsTransformed(r.path, m); has {
+			minX, minY, maxX, maxY = min(minX, x0), min(minY, y0), max(maxX, x1), max(maxY, y1)
+			ok = true
+		}
+	}
+	return minX, minY, maxX, maxY, ok
+}
+
+// evalText draws a <text> element: each run of characters in one style as a
+// shape.
+func (ev *evaluator) evalText(eid svganim.ElemID, e *element, st *evalState, ov *NodeOverride) {
 	sc := ev.sc
-	xList := textAttrNumList(e.attrs, "x")
-	yList := textAttrNumList(e.attrs, "y")
-	dxList := textAttrNumList(e.attrs, "dx")
-	dyList := textAttrNumList(e.attrs, "dy")
-	var x, y float64
-	if len(xList) > 0 {
-		x = xList[0]
-	}
-	if len(yList) > 0 {
-		y = yList[0]
-	}
-	if len(dxList) > 0 {
-		x += dxList[0]
-	}
-	if len(dyList) > 0 {
-		y += dyList[0]
-	}
-	tl, _ := textAttrNum(e.attrs, "textLength")
-	stretch := textStretchGlyphs(e.attrs)
-	hasListPos := len(xList) > 1 || len(yList) > 1 || len(dxList) > 1 || len(dyList) > 1
-
-	// Programmatic text override bypasses cached path and original <tspan> children.
+	var override *string
 	if ov != nil && ov.mask&ovText != 0 {
-		if ov.text == "" || !st.visible {
+		if ov.text == "" {
 			return
 		}
-		startIdx := len(ev.fr.pathScratch)
-		buildTextPath(&ev.fr.pathScratch, normalizeTextWS(ov.text, st.text.preserveSpace), x, y, tl, st.text, textLayoutOpts{
-			fonts:         sc.doc.fonts,
-			stretchGlyphs: stretch,
-			xList:         xList,
-			yList:         yList,
-			dxList:        dxList,
-			dyList:        dyList,
-		})
-		ev.emitTextDrawItem(eid, st, ev.fr.pathScratch[startIdx:])
-		return
+		override = &ov.text
 	}
-
-	// Fast path: plain <text> without <tspan> children or per-rune offset lists uses cached glyph path.
-	if !hasListPos {
+	// A plain text's outline is kept.
+	if key, ok := sc.textKey(eid, &st.text); ok && override == nil {
 		if plain, ok := sc.isSimplePlainText(e, st.text.preserveSpace); ok {
-			key := textCacheKey{
-				x: x, y: y, textLength: tl, stretchGlyphs: stretch,
-				fontSize: st.text.fontSize, letterSpacing: st.text.letterSpacing,
-				anchor: st.text.anchor, baseline: st.text.baseline, decoration: st.text.decoration,
-				bold: st.text.bold, italic: st.text.italic, mono: st.text.mono, serif: st.text.serif,
-				preserveSpace: st.text.preserveSpace,
-			}
 			path := sc.cachedSimpleTextPath(e, plain, key)
-			ev.emitTextDrawItem(eid, st, path)
+			ev.emitTextRun(eid, st, path)
 			return
 		}
 	}
-
-	// General path: walk #text and <tspan> children preserving styles & positions.
-	type spanRun struct {
-		text       string
-		x, y       float64
-		textLength float64
-		stretch    bool
-		xList      []float64
-		yList      []float64
-		dxList     []float64
-		dyList     []float64
-		st         evalState
+	runs := sc.layoutText(eid, st.text, override, ev.patchOf)
+	// A pattern or gradient in the text's box is in that of all of it.
+	box, hasBox := svganim.Rect{}, false
+	if len(runs) > 1 {
+		x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+		for _, r := range runs {
+			if a, b, c, d, ok := pathBoundsTransformed(r.path, rasterx.Identity); ok {
+				x0, y0, x1, y1, hasBox = min(x0, a), min(y0, b), max(x1, c), max(y1, d), true
+			}
+		}
+		box = svganim.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 	}
-	var runs []spanRun
-	curX, curY := x, y
-	var walk func(nid svganim.ElemID, cur evalState, isRoot bool)
-	walk = func(nid svganim.ElemID, cur evalState, isRoot bool) {
-		n := &sc.elems[nid]
-		if n.tag == "#text" {
-			var raw string
-			for _, a := range n.attrs {
-				if a.Name.Local == "v" {
-					raw = a.Value
-					break
-				}
-			}
-			s := normalizeTextWS(raw, cur.text.preserveSpace)
-			if s == "" || !cur.visible {
-				return
-			}
-			stl, sStretch := tl, stretch
-			rxList, ryList, rdxList, rdyList := xList, yList, dxList, dyList
-			if n.parent >= 0 {
-				parentEl := &sc.elems[n.parent]
-				if ptl, ok := textAttrNum(parentEl.attrs, "textLength"); ok {
-					stl = ptl
-					sStretch = textStretchGlyphs(parentEl.attrs)
-				}
-				if n.parent != eid {
-					rxList = textAttrNumList(parentEl.attrs, "x")
-					ryList = textAttrNumList(parentEl.attrs, "y")
-					rdxList = textAttrNumList(parentEl.attrs, "dx")
-					rdyList = textAttrNumList(parentEl.attrs, "dy")
-				}
-			}
-			runs = append(runs, spanRun{
-				text: s, x: curX, y: curY, textLength: stl, stretch: sStretch,
-				xList: rxList, yList: ryList, dxList: rdxList, dyList: rdyList,
-				st: cur,
-			})
-			return
-		}
-		if !isRoot {
-			if n.tag != "tspan" {
-				return
-			}
-			sp := n.spec
-			if len(ev.opts.vars) > 0 && n.hasVar {
-				if ev.fr.varScratch == nil {
-					ev.fr.varScratch = make(map[string]string, len(ev.opts.vars)+4)
-				}
-				sp = resolveElementStylePatchWithVars(sc, nid, nil, ev.opts.vars, ev.fr.varScratch)
-			}
-			if sp != nil {
-				if sp.bits&pbDisplay != 0 && sp.displayNone {
-					return
-				}
-				applyStaticStyleToEval(&cur, sc, sp, cur, ev)
-			}
-			if nx, ok := textAttrNum(n.attrs, "x"); ok {
-				curX = nx
-			}
-			if ny, ok := textAttrNum(n.attrs, "y"); ok {
-				curY = ny
-			}
-			if ndx, ok := textAttrNum(n.attrs, "dx"); ok {
-				curX += ndx
-			}
-			if ndy, ok := textAttrNum(n.attrs, "dy"); ok {
-				curY += ndy
-			}
-		}
-		for _, cid := range n.children {
-			walk(cid, cur, false)
-		}
-	}
-	walk(eid, st, true)
 	for _, r := range runs {
-		startIdx := len(ev.fr.pathScratch)
-		_ = buildTextPath(&ev.fr.pathScratch, r.text, r.x, r.y, r.textLength, r.st.text, textLayoutOpts{
-			fonts:         sc.doc.fonts,
-			stretchGlyphs: r.stretch,
-			xList:         r.xList,
-			yList:         r.yList,
-			dxList:        r.dxList,
-			dyList:        r.dyList,
-		})
-		path := ev.fr.pathScratch[startIdx:]
-		ev.emitTextDrawItem(eid, r.st, path)
+		rs := *st
+		ev.applyTextAncestry(&rs, r.node, eid)
+		if !hasBox {
+			ev.emitTextRun(eid, &rs, r.path)
+			continue
+		}
+		ev.emitTextDrawItem(eid, &rs, r.path, box, true)
 	}
 }
 
-func (ev *evaluator) emitTextDrawItem(eid svganim.ElemID, st evalState, path rasterx.Path) {
+func (ev *evaluator) emitTextRun(eid svganim.ElemID, st *evalState, path rasterx.Path) {
+	x0, y0, x1, y1 := path.Bounds()
+	ev.emitTextDrawItem(eid, st, path, svganim.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, x0 < x1 && y0 < y1)
+}
+
+// applyTextAncestry gives st, the state of the <text> root, the styles of
+// the elements in it down to node.
+func (ev *evaluator) applyTextAncestry(st *evalState, node, root svganim.ElemID) {
+	if node == root || node < 0 {
+		return
+	}
+	ev.applyTextAncestry(st, ev.sc.elems[node].parent, root)
+	if sp := ev.patchOf(node); sp != nil {
+		parent := *st
+		ev.applyPatch(st, sp, &parent)
+		if sp.bits&pbOpacity != 0 {
+			st.accOpacity *= max(0, min(sp.opacity, 1))
+		}
+	}
+}
+
+// emitTextDrawItem draws path as a text in st, of glyphs in box.
+func (ev *evaluator) emitTextDrawItem(eid svganim.ElemID, st *evalState, path rasterx.Path, box svganim.Rect, hasBox bool) {
 	if len(path) == 0 {
 		return
 	}
-	sc := ev.sc
-	itemStyle := st.style
-	itemStyle.m = st.world
-	itemStyle.fillOpacity = st.accOpacity * st.fillOpacity
-	itemStyle.lineOpacity = st.accOpacity * st.strokeOpacity
-	itemStyle.color = st.color
-	if !isRootColor(st.color) {
-		if itemStyle.fillerColor.current {
-			itemStyle.fillerColor = paint{color: st.color}
-		}
-		if itemStyle.linerColor.current {
-			itemStyle.linerColor = paint{color: st.color}
-		}
-	}
+	itemStyle := ev.itemStyle(st)
 	if ev.inClip {
-		itemStyle.fillerColor = paint{color: color.NRGBA{0xff, 0xff, 0xff, 0xff}}
-		itemStyle.linerColor = paint{}
-		itemStyle.fillOpacity = 1
-		itemStyle.useNonZeroWinding = st.style.nonZeroClip
+		itemStyle.clipShape(st)
 	} else {
-		if itemStyle.fillerColor.patID != "" {
-			if patElem, ok := sc.patterns[itemStyle.fillerColor.patID]; ok {
-				var bbox svganim.Rect
-				var hasBBox bool
-				if sc.patternNeedsOBB(patElem) {
-					minX, minY, maxX, maxY := path.Bounds()
-					if minX < maxX && minY < maxY {
-						bbox, hasBBox = svganim.Rect{X: minX, Y: minY, W: maxX - minX, H: maxY - minY}, true
-					}
-				}
-				if idx := ev.pushPattern(patElem, bbox, hasBBox); idx >= 0 {
-					itemStyle.fillerColor.patIdx = idx + 1
-				} else {
-					itemStyle.fillerColor = paint{}
-				}
-			} else {
-				itemStyle.fillerColor = paint{}
-			}
-		}
+		bounds := func() (svganim.Rect, bool) { return box, hasBox }
+		itemStyle.fillerColor = ev.placePattern(itemStyle.fillerColor, bounds)
+		itemStyle.linerColor = ev.placePattern(itemStyle.linerColor, bounds)
 	}
 	if ev.err != nil {
 		return
@@ -1006,128 +953,19 @@ func (ev *evaluator) emitTextDrawItem(eid svganim.ElemID, st evalState, path ras
 		path:     path,
 		scope:    st.scope,
 		kind:     itemShape,
+		isMarker: ev.inMarker,
 		visible:  st.visible,
 		ancStart: ancStart,
 		ancLen:   int32(len(ev.ancStack)),
 	})
 }
 
-func applyStaticStyleToEval(st *evalState, sc *scene, sp *stylePatch, parent evalState, ev *evaluator) {
-	ex := sp.extra
-	if ex != nil && sp.bits&pbColor != 0 && ex.color != nil {
-		st.color = ex.color
-	}
-	if sp.bits&pbFill != 0 {
-		if ex != nil && ex.fillGradID != "" {
-			if g := ev.lookupGrad(ex.fillGradID); g != nil {
-				st.style.fillerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.fillerColor), gradID: ex.fillGradID}
-			}
-		} else if ex != nil && ex.fillPatID != "" {
-			st.style.fillerColor = paint{patID: ex.fillPatID}
-		} else {
-			st.style.fillerColor = sp.fill
-		}
-	}
-	if sp.bits&pbStroke != 0 {
-		if ex != nil && ex.strokeGradID != "" {
-			if g := ev.lookupGrad(ex.strokeGradID); g != nil {
-				st.style.linerColor = paint{grad: localizeGradIfStopClrNil(g, parent.style.linerColor), gradID: ex.strokeGradID}
-			}
-		} else if ex != nil && ex.strokePatID != "" {
-			st.style.linerColor = paint{patID: ex.strokePatID}
-		} else {
-			st.style.linerColor = sp.stroke
-		}
-	}
-	if sp.bits&pbOpacity != 0 {
-		st.accOpacity *= sp.opacity
-	}
-	if sp.bits&pbFillOpacity != 0 && ex != nil {
-		st.fillOpacity = ex.fillOpacity
-	}
-	if sp.bits&pbStrokeOpacity != 0 && ex != nil {
-		st.strokeOpacity = ex.strokeOpacity
-	}
-	if sp.bits&pbStrokeWidth != 0 {
-		st.style.lineWidth = sp.strokeWidth
-	}
-	if sp.bits&pbVisibility != 0 {
-		st.visible = !sp.hidden
-	}
-	if ex != nil {
-		if sp.bits&pbFontSize != 0 {
-			st.text.fontSize = ex.fontSize
-		}
-		if sp.bits&pbFontWeight != 0 {
-			st.text.bold = ex.fontBold
-		}
-		if sp.bits&pbFontStyle != 0 {
-			st.text.italic = ex.fontItalic
-		}
-		if sp.bits&pbFontFamily != 0 {
-			st.text.mono = ex.fontMono
-			st.text.serif = ex.fontSerif
-		}
-		if sp.bits&pbLetterSpacing != 0 {
-			st.text.letterSpacing = ex.letterSpacing
-		}
-		if sp.bits&pbTextAnchor != 0 {
-			st.text.anchor = ex.textAnchor
-		}
-		if sp.bits&pbDominantBaseline != 0 {
-			st.text.baseline = ex.baseline
-		}
-		if sp.bits&pbTextDecoration != 0 {
-			st.text.decoration = ex.decoration
-		}
-		if sp.bits&pbWhiteSpace != 0 {
-			st.text.preserveSpace = ex.preserveSpace
-		}
-	}
-}
-
 func (sc *scene) staticTextStyle(eid svganim.ElemID) textStyle {
-	var chain [32]svganim.ElemID
-	n := 0
-	for cur := eid; cur >= 0 && int(cur) < len(sc.elems) && n < len(chain); cur = sc.elems[cur].parent {
-		chain[n] = cur
-		n++
+	if eid < 0 {
+		return defaultTextStyle
 	}
-	ts := defaultTextStyle
-	for i := n - 1; i >= 0; i-- {
-		sp := sc.elems[chain[i]].spec
-		if sp == nil || sp.extra == nil {
-			continue
-		}
-		ex := sp.extra
-		if sp.bits&pbFontSize != 0 {
-			ts.fontSize = ex.fontSize
-		}
-		if sp.bits&pbFontWeight != 0 {
-			ts.bold = ex.fontBold
-		}
-		if sp.bits&pbFontStyle != 0 {
-			ts.italic = ex.fontItalic
-		}
-		if sp.bits&pbFontFamily != 0 {
-			ts.mono = ex.fontMono
-			ts.serif = ex.fontSerif
-		}
-		if sp.bits&pbLetterSpacing != 0 {
-			ts.letterSpacing = ex.letterSpacing
-		}
-		if sp.bits&pbTextAnchor != 0 {
-			ts.anchor = ex.textAnchor
-		}
-		if sp.bits&pbDominantBaseline != 0 {
-			ts.baseline = ex.baseline
-		}
-		if sp.bits&pbTextDecoration != 0 {
-			ts.decoration = ex.decoration
-		}
-		if sp.bits&pbWhiteSpace != 0 {
-			ts.preserveSpace = ex.preserveSpace
-		}
-	}
+	ts := sc.staticTextStyle(sc.elems[eid].parent)
+	ts.shift = 0
+	ts.apply(sc.elems[eid].spec)
 	return ts
 }

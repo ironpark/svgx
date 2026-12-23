@@ -4,7 +4,6 @@
 package svgx
 
 import (
-	"image/color"
 	"math"
 	"strings"
 
@@ -12,7 +11,9 @@ import (
 	"github.com/ironpark/svgx/internal/svganim"
 )
 
-func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated bool, shapeWorld rasterx.Matrix2D, lineWidth float64, markers [3]string, shapeScope int32) {
+// emitMarkers draws the markers of the shape e, evaluated to st.
+func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated bool, st *evalState) {
+	markers := st.style.markers
 	sc := ev.sc
 	var vs []vertex
 	if !geomAnimated {
@@ -20,9 +21,9 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 	} else {
 		vs = vertices(path)
 	}
-	rootColor := ev.opts.currentColor
-	if rootColor == nil {
-		rootColor = color.NRGBA{0, 0, 0, 0xff}
+	var context *contextPaints
+	if sc.usesContext {
+		context = st.contextPaints()
 	}
 
 	ev.markerDepth++
@@ -66,19 +67,17 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 		if pm.w <= 0 || pm.h <= 0 || (pm.hasViewBox && (pm.viewBox.W <= 0 || pm.viewBox.H <= 0)) {
 			continue
 		}
-		mWorld := pm.place(shapeWorld, v, first, lineWidth)
-		mState := defaultEvalState(mWorld, rootColor, shapeScope)
+		mWorld := pm.place(st.world, v, first, st.style.lineWidth)
+		mState := ev.defState(mElem, mWorld, st.scope)
+		mState.context = context
+		if !sc.elems[mElem].overflows() {
+			mState.scope = ev.pushBoxClip(mWorld, pm.box(), mState.scope)
+		}
 		elemOpacity := 1.0
 		mClipID := ""
 		mMaskID := ""
 		if sp != nil {
 			displayNone = sp.bits&pbDisplay != 0 && sp.displayNone
-			if sp.bits&pbFillRule != 0 {
-				mState.style.useNonZeroWinding = sp.nonZeroFill
-			}
-			if sp.bits&pbClipRule != 0 {
-				mState.style.nonZeroClip = sp.nonZeroClip
-			}
 			if sp.bits&pbOpacity != 0 {
 				elemOpacity = sp.opacity
 			}
@@ -236,11 +235,8 @@ func (ev *evaluator) applyMarkerAnimations(mElem svganim.ElemID, mask svganim.Pr
 	sc := ev.sc
 	a := sc.animSet
 	t := ev.opts.timeSec
-	vb := sc.doc.viewBox
-	ctx := svganim.EvalCtx{
-		Viewport: svganim.Rect{X: 0, Y: 0, W: vb.W, H: vb.H},
-		FontSize: 16,
-	}
+	ctx := sc.animCtx(mElem)
+	vb := ctx.Viewport
 	scaleDirty := false
 	if mask.Has(svganim.PropRefX) {
 		if v, ok := a.Eval(mElem, svganim.PropRefX, t, svganim.Value{Kind: svganim.ValLength, Num: pm.refX}, &ctx); ok {

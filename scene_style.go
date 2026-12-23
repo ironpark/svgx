@@ -4,6 +4,7 @@
 package svgx
 
 import (
+	"encoding/xml"
 	"image/color"
 	"math"
 	"strconv"
@@ -55,7 +56,28 @@ const (
 	pbDominantBaseline
 	pbTextDecoration
 	pbWhiteSpace
+	pbGeometry // CSS geometry properties, which reshape the element
+	pbOverflow
+	pbPaintOrder
+	pbVectorEffect
+	pbBlend
+	pbIsolate
+	pbFilter
+	pbMaskType
+	pbTranslate
+	pbRotate
+	pbScale
+	pbWordSpacing
+	pbTextTransform
+	pbBaselineShift
+	pbWritingMode
+	pbUsesEm // a length here is in units of the font's size
 )
+
+// sceneOnlyBits are the properties that the compact binary form, a list of
+// painted paths, has no place for.
+const sceneOnlyBits = pbGeometry | pbPaintOrder | pbVectorEffect | pbBlend | pbIsolate | pbFilter |
+	pbMaskType | pbTranslate | pbRotate | pbScale
 
 type transformBoxKind uint8
 
@@ -101,6 +123,7 @@ type stylePatchExtra struct {
 	miterLimit  float64
 
 	clipID  string
+	clip    *basicShape // a clip-path that is a shape, clipID being empty
 	maskID  string
 	markers [3]string
 
@@ -121,6 +144,30 @@ type stylePatchExtra struct {
 	baseline      textBaseline
 	decoration    textDecor
 	preserveSpace bool
+
+	geom            []xml.Attr // CSS geometry properties, as attributes
+	overflowVisible bool
+	paintOrder      paintOrder
+	nonScaling      bool // vector-effect: non-scaling-stroke
+	blend           rasterx.BlendMode
+	filter          []filterFunc
+	maskAlpha       bool // mask-type: alpha
+
+	// The transform properties beside transform, which come before it.
+	translate [2]svganim.OriginAxis
+	rotate    float64
+	scale     [2]float64
+
+	wordSpacing   float64
+	textTransform textTransform
+	baselineShift float64 // up, in user units
+	vertical      bool    // writing-mode: one of the vertical ones
+}
+
+// styleCtx is what an element's declarations are read by.
+type styleCtx struct {
+	lengthCtx         // the element's own
+	parentEm  float64 // the font size around it, which its own is relative to
 }
 
 func (p *stylePatch) ensureExtra() *stylePatchExtra {
@@ -137,6 +184,39 @@ func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map
 }
 
 func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl, varOverrides, varScratch map[string]string) *stylePatch {
+	lc := styleCtx{lengthCtx: sc.lens[eid], parentEm: 16}
+	if parent := sc.elems[eid].parent; parent >= 0 {
+		lc.parentEm = sc.lens[parent].em
+	}
+	runtime := len(varOverrides) > 0
+	if !runtime {
+		lc.em = lc.parentEm
+	}
+	p := cascadeStyle(sc, eid, &lc, fallbackClasses, varOverrides, varScratch)
+	if p.bits&pbFontSize != 0 && p.extra.fontSize != lc.em {
+		lc.em = p.extra.fontSize
+		if p.bits&pbUsesEm != 0 {
+			// Lengths in em are of the size that has just been found.
+			p = cascadeStyle(sc, eid, &lc, fallbackClasses, varOverrides, varScratch)
+		}
+	}
+	if !runtime {
+		sc.lens[eid].em = lc.em
+	}
+	p.bits &^= pbUsesEm
+	if p.bits != 0 {
+		cp := p
+		if runtime {
+			sc.linkFilters(&cp)
+		}
+		return &cp
+	}
+	return nil
+}
+
+// cascadeStyle gathers the declarations that apply to eid, the later ones
+// of the cascade over the earlier.
+func cascadeStyle(sc *scene, eid svganim.ElemID, lc *styleCtx, fallbackClasses map[string][]svganim.Decl, varOverrides, varScratch map[string]string) stylePatch {
 	e := &sc.elems[eid]
 	runtime := len(varOverrides) > 0
 	var p stylePatch
@@ -169,13 +249,14 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 			"cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "href", "offset",
 			"gradienttransform", "gradientunits", "spreadmethod",
 			"refx", "refy", "markerwidth", "markerheight", "orient", "markerunits",
-			"clippathunits", "maskunits", "maskcontentunits", "xmlns":
+			"clippathunits", "maskunits", "maskcontentunits", "xmlns",
+			"translate", "rotate", "scale", "result", "in", "in2", "mode":
 		default:
 			if k == "space" && attr.Name.Space != "" && attr.Name.Space != "http://www.w3.org/XML/1998/namespace" && attr.Name.Space != "xml" {
 				continue
 			}
 			if rv, ok := resolveVal(strings.TrimSpace(attr.Value)); ok {
-				applyStyleDecl(&p, sc, k, rv, false)
+				applyStyleDecl(&p, sc, lc, k, rv, false)
 			}
 		}
 	}
@@ -195,7 +276,7 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 				continue
 			}
 			if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
-				applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+				applyStyleDecl(&p, sc, lc, strings.ToLower(d.Name), rv, true)
 			}
 		}
 	} else if len(e.classes) > 0 && len(fallbackClasses) > 0 {
@@ -210,7 +291,7 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 					continue
 				}
 				if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
-					applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+					applyStyleDecl(&p, sc, lc, strings.ToLower(d.Name), rv, true)
 				}
 			}
 		}
@@ -233,7 +314,7 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 				continue
 			}
 			if rv, ok := resolveVal(v); ok {
-				applyStyleDecl(&p, sc, k, rv, true)
+				applyStyleDecl(&p, sc, lc, k, rv, true)
 			}
 		}
 	}
@@ -241,14 +322,14 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 	// 4. Stylesheet !important declarations.
 	for _, d := range cssImportant {
 		if rv, ok := resolveVal(strings.TrimSpace(d.Value)); ok {
-			applyStyleDecl(&p, sc, strings.ToLower(d.Name), rv, true)
+			applyStyleDecl(&p, sc, lc, strings.ToLower(d.Name), rv, true)
 		}
 	}
 
 	// 5. Inline !important declarations (highest static priority).
 	for _, d := range inlineImportant {
 		if rv, ok := resolveVal(d.Value); ok {
-			applyStyleDecl(&p, sc, d.Name, rv, true)
+			applyStyleDecl(&p, sc, lc, d.Name, rv, true)
 		}
 	}
 
@@ -262,20 +343,30 @@ func resolveElementStylePatchWithVars(sc *scene, eid svganim.ElemID, fallbackCla
 			(p.bits&pbVisibility != 0 && p.hidden) ||
 			(p.extra != nil && ((p.bits&pbTransformOrigin != 0 && (p.extra.origin[0].Val != 0 || p.extra.origin[1].Val != 0)) ||
 				(p.bits&pbTransformBox != 0 && p.extra.tbox != tbViewBox) ||
-				p.extra.xformHasPct)) {
+				p.extra.xformHasPct)) ||
+			p.bits&sceneOnlyBits != 0 {
 			sc.hasStaticSceneOnly = true
 		}
 	}
 
-	if p.bits != 0 {
-		cp := p
-		return &cp
-	}
-	return nil
+	return p
 }
 
-func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
+func applyStyleDecl(p *stylePatch, sc *scene, lc *styleCtx, k, v string, fromCSS bool) {
 	if v == "" && k != "fill" && k != "stroke" {
+		return
+	}
+	if isCSSWide(v) {
+		var ok bool
+		if v, ok = cssWideValue(k, v); !ok {
+			if bits := inheritedBits[k]; bits != 0 {
+				p.bits &^= bits // as the parent has it
+				return
+			}
+		}
+	}
+	if fromCSS && geomAttrs[k] {
+		p.setGeometry(k, v)
 		return
 	}
 	switch k {
@@ -289,14 +380,19 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 				p.extra.fillGradID = ""
 				p.extra.fillPatID = ""
 			}
-		case "currentcolor":
+		case "currentcolor", "context-fill", "context-stroke":
 			p.bits = (p.bits &^ pbFillInherit) | pbFill
-			p.fill = paint{current: true}
+			p.fill = keywordPaint(lv)
 			if p.extra != nil {
 				p.extra.fillGradID = ""
 				p.extra.fillPatID = ""
 			}
-			sc.usesCurrentColor = true
+			if lv == "currentcolor" {
+				sc.usesCurrentColor = true
+			} else {
+				sc.usesContext = true
+				sc.hasStaticSceneOnly = true
+			}
 		default:
 			if id, fb, ok := parseURLPaintRef(v); ok {
 				if _, ok := sc.grads[id]; ok {
@@ -316,7 +412,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 					return
 				}
 				if fb != "" {
-					applyStyleDecl(p, sc, "fill", fb, fromCSS)
+					applyStyleDecl(p, sc, lc, "fill", fb, fromCSS)
 					return
 				}
 			}
@@ -339,14 +435,19 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 				p.extra.strokeGradID = ""
 				p.extra.strokePatID = ""
 			}
-		case "currentcolor":
+		case "currentcolor", "context-fill", "context-stroke":
 			p.bits = (p.bits &^ pbStrokeInherit) | pbStroke
-			p.stroke = paint{current: true}
+			p.stroke = keywordPaint(lv)
 			if p.extra != nil {
 				p.extra.strokeGradID = ""
 				p.extra.strokePatID = ""
 			}
-			sc.usesCurrentColor = true
+			if lv == "currentcolor" {
+				sc.usesCurrentColor = true
+			} else {
+				sc.usesContext = true
+				sc.hasStaticSceneOnly = true
+			}
 		default:
 			if id, fb, ok := parseURLPaintRef(v); ok {
 				if _, ok := sc.grads[id]; ok {
@@ -366,7 +467,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 					return
 				}
 				if fb != "" {
-					applyStyleDecl(p, sc, "stroke", fb, fromCSS)
+					applyStyleDecl(p, sc, lc, "stroke", fb, fromCSS)
 					return
 				}
 			}
@@ -454,12 +555,12 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.ensureExtra().miterLimit = ml
 		}
 	case "stroke-width":
-		if w, err := parseFloat(v, 64); err == nil {
+		if w, err := lc.length(p, v); err == nil && w >= 0 {
 			p.bits |= pbStrokeWidth
 			p.strokeWidth = w
 		}
 	case "stroke-dashoffset":
-		if off, err := parseFloat(v, 64); err == nil {
+		if off, err := lc.length(p, v); err == nil {
 			p.bits |= pbDashOffset
 			p.ensureExtra().dashOffset = off
 		}
@@ -473,14 +574,12 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.ensureExtra().dash = nil
 			return
 		}
-		parts := splitOnCommaOrSpace(v)
-		dList := make([]float64, 0, len(parts))
-		for _, dstr := range parts {
-			d, err := parseFloat(strings.TrimSpace(dstr), 64)
-			if err != nil {
-				return
-			}
-			dList = append(dList, d)
+		if isRelativeLength(v) || strings.Contains(v, "em") {
+			p.bits |= pbUsesEm
+		}
+		dList, err := parseLengthList(v, lc.lengthCtx, axisDiag)
+		if err != nil {
+			return
 		}
 		p.bits |= pbDash
 		p.ensureExtra().dash = dList
@@ -568,11 +667,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.ensureExtra().tbox = tb
 		}
 	case "font":
-		curSize := 16.0
-		if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
-			curSize = p.extra.fontSize
-		}
-		if sz, bold, italic, mono, serif, ok := parseFontShorthand(v, curSize); ok {
+		if sz, bold, italic, mono, serif, ok := parseFontShorthand(v, lc.parentEm); ok {
 			p.bits |= pbFontSize | pbFontWeight | pbFontStyle | pbFontFamily
 			ex := p.ensureExtra()
 			ex.fontSize = sz
@@ -582,11 +677,7 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			ex.fontSerif = serif
 		}
 	case "font-size":
-		curSize := 16.0
-		if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
-			curSize = p.extra.fontSize
-		}
-		if sz, ok := parseTextLengthVal(v, curSize); ok && sz > 0 {
+		if sz, ok := parseFontSize(v, lc.parentEm); ok {
 			p.bits |= pbFontSize
 			p.ensureExtra().fontSize = sz
 		}
@@ -652,14 +743,88 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.bits |= pbLetterSpacing
 			p.ensureExtra().letterSpacing = 0
 		} else {
-			curSize := 16.0
-			if p.extra != nil && p.bits&pbFontSize != 0 && p.extra.fontSize > 0 {
-				curSize = p.extra.fontSize
-			}
-			if ls, ok := parseTextLengthVal(v, curSize); ok {
+			if ls, err := lc.length(p, v); err == nil {
 				p.bits |= pbLetterSpacing
 				p.ensureExtra().letterSpacing = ls
 			}
+		}
+	case "word-spacing":
+		if strings.EqualFold(v, "normal") {
+			v = "0"
+		}
+		if ws, err := lc.length(p, v); err == nil {
+			p.bits |= pbWordSpacing
+			p.ensureExtra().wordSpacing = ws
+		}
+	case "text-transform":
+		if tt, ok := parseTextTransform(v); ok {
+			p.bits |= pbTextTransform
+			p.ensureExtra().textTransform = tt
+		}
+	case "baseline-shift":
+		shift := 0.0
+		switch strings.ToLower(v) {
+		case "baseline":
+		case "sub":
+			shift = -0.2 * lc.em
+			p.bits |= pbUsesEm
+		case "super":
+			shift = 0.4 * lc.em
+			p.bits |= pbUsesEm
+		default:
+			var err error
+			p.bits |= pbUsesEm
+			// A percentage is of the line's height.
+			if shift, err = parseLength(v, lengthCtx{vw: 1.2 * lc.em, em: lc.em}, axisX); err != nil {
+				return
+			}
+		}
+		p.bits |= pbBaselineShift
+		p.ensureExtra().baselineShift = shift
+	case "writing-mode":
+		p.bits |= pbWritingMode
+		switch strings.ToLower(v) {
+		case "vertical-rl", "vertical-lr", "tb", "tb-rl", "sideways-rl":
+			p.ensureExtra().vertical = true
+		default:
+			p.ensureExtra().vertical = false
+		}
+	case "overflow":
+		first, _, _ := strings.Cut(strings.ToLower(v), " ")
+		p.bits |= pbOverflow
+		p.ensureExtra().overflowVisible = first == "visible" || first == "auto"
+	case "paint-order":
+		if o, ok := parsePaintOrder(v); ok {
+			p.bits |= pbPaintOrder
+			p.ensureExtra().paintOrder = o
+		}
+	case "vector-effect":
+		p.bits |= pbVectorEffect
+		p.ensureExtra().nonScaling = strings.Contains(strings.ToLower(v), "non-scaling-stroke")
+	case "mix-blend-mode":
+		if m, ok := rasterx.ParseBlendMode(strings.ToLower(v)); ok {
+			p.bits |= pbBlend
+			p.ensureExtra().blend = m
+		}
+	case "isolation":
+		p.bits &^= pbIsolate
+		if strings.EqualFold(v, "isolate") {
+			p.bits |= pbIsolate
+		}
+	case "filter":
+		if fs, ok := parseFilterFuncs(v, lc.lengthCtx); ok {
+			p.bits &^= pbFilter
+			if len(fs) > 0 {
+				p.bits |= pbFilter | pbUsesEm
+			}
+			p.ensureExtra().filter = fs
+		}
+	case "mask-type":
+		p.bits |= pbMaskType
+		p.ensureExtra().maskAlpha = strings.EqualFold(v, "alpha")
+	case "translate", "rotate", "scale":
+		if fromCSS {
+			p.setTransformProp(k, v, lc)
 		}
 	case "text-anchor":
 		switch strings.ToLower(strings.TrimSpace(v)) {
@@ -678,15 +843,23 @@ func applyStyleDecl(p *stylePatch, sc *scene, k, v string, fromCSS bool) {
 			p.bits = (p.bits &^ pbClipPath) | pbClipPathInherit
 			if p.extra != nil {
 				p.extra.clipID = ""
+				p.extra.clip = nil
 			}
 		} else if strings.EqualFold(v, "none") {
 			p.bits &^= pbClipPath | pbClipPathInherit
 			if p.extra != nil {
 				p.extra.clipID = ""
+				p.extra.clip = nil
 			}
 		} else if id := urlID(v); id != "" {
 			p.bits = (p.bits &^ pbClipPathInherit) | pbClipPath
 			p.ensureExtra().clipID = id
+			p.extra.clip = nil
+		} else if s, ok := parseBasicShape(v); ok {
+			p.bits = (p.bits &^ pbClipPathInherit) | pbClipPath
+			p.ensureExtra().clipID = ""
+			p.extra.clip = s
+			sc.hasStaticSceneOnly = true
 		}
 	case "mask":
 		if strings.EqualFold(v, "inherit") {

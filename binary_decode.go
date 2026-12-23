@@ -422,6 +422,9 @@ func readBinaryScene(r *binaryReader, dictTags, dictAttrs []string, attrNS uint6
 		}
 
 		sb.appendElement(tag, attrs, parent, precompiledPath)
+		if sb.imageErr != nil {
+			return nil, sb.imageErr
+		}
 	}
 
 	// 3. Stylesheet blocks.

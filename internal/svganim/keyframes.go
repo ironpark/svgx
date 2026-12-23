@@ -45,7 +45,9 @@ func (b *builderImpl) Compile(sv SceneView) (*AnimSet, *Stylesheet, []Diag) {
 	for _, text := range b.styles {
 		ssImpl.parseCSSInto(text, &ssImpl.rules, ssImpl.keyframes, &diags)
 	}
+	ssImpl.layers.order()
 	ssImpl.buildIndex()
+	ssImpl.prepare(sv, &diags)
 	sheet := &Stylesheet{impl: ssImpl}
 	buildCustomProps(sheet, ssImpl, sv)
 
