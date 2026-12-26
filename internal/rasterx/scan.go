@@ -339,6 +339,27 @@ func (s *ScannerGV) Clear() {
 	s.minX, s.minY, s.maxX, s.maxY = mxfi, mxfi, -mxfi, -mxfi
 }
 
+// Release frees oversized scratch buffers so a pooled ScannerGV does not
+// retain large allocations between renders.
+func (s *ScannerGV) Release() {
+	s.Clear()
+	const (
+		// 256K float32 cells = 1 MiB (covers up to ~512x512 full-target paths).
+		maxRetainedCells  = 256 * 1024
+		maxRetainedAlphas = 8192
+		maxRetainedPts    = 4096
+	)
+	if cap(s.z.cells) > maxRetainedCells {
+		s.z.cells = nil
+	}
+	if cap(s.z.alphas) > maxRetainedAlphas {
+		s.z.alphas = nil
+	}
+	if cap(s.pts) > maxRetainedPts {
+		s.pts = nil
+	}
+}
+
 // SetBounds sets the maximum width and height of the rasterized image. The
 // width and height are in pixels, not fixed.Int26_6 units.
 func (s *ScannerGV) SetBounds(width, height int) {

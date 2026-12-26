@@ -130,6 +130,17 @@ func (r *Dasher) EndDraw() {
 	r.ownDrawState.count = 0
 }
 
+// Release frees oversized scratch buffers retained by a pooled Dasher.
+func (r *Dasher) Release() {
+	r.EndDraw()
+	if cap(r.Dashes) > 1024 {
+		r.Dashes = nil
+	}
+	if cap(r.fallbackPts) > 4096 {
+		r.fallbackPts = nil
+	}
+}
+
 // ShareDrawBudget binds r to parent's active per-draw transition counter and
 // budget so auxiliary clip/mask rasterization shares one budget with the draw.
 func (r *Dasher) ShareDrawBudget(parent *Dasher) {

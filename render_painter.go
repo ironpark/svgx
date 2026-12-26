@@ -126,7 +126,8 @@ func (p *painter) release() {
 	p.scanner.SetClip(image.Rectangle{})
 	p.scanner.SetCoverageScale(1)
 	p.scanner.SetPaint(rasterx.Paint{})
-	p.dasher.EndDraw()
+	p.scanner.Release()
+	p.dasher.Release()
 	p.currentColor = nil
 	p.rootColor = nil
 	p.frame = nil
@@ -136,6 +137,9 @@ func (p *painter) release() {
 	p.groupDepth = 0
 	clear(p.scopeClips)
 	p.scopeClips = p.scopeClips[:0]
+	if cap(p.regPath) > 4096 {
+		p.regPath = nil
+	}
 	if len(p.gradCache) > 256 {
 		p.gradCache = nil
 	} else {
