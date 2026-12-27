@@ -6,8 +6,6 @@ package svgx
 import (
 	"image"
 	"image/draw"
-
-	"github.com/ironpark/svgx/internal/rasterx"
 )
 
 // Renderer is a reusable, stateful renderer bound to a single Document.
@@ -49,20 +47,9 @@ func (r *Renderer) Draw(dst draw.Image, m Matrix, opts *DrawOptions) error {
 	p.evalOpts = makeEvalOptions(opts)
 	err := r.doc.drawWithPainter(p, &r.fr, 1, m.toRasterx(), &p.evalOpts)
 
-	// Drop references to the caller's image and options while keeping caches warm.
-	p.evalOpts = evalOptions{}
-	p.scanner.Dest = nil
-	p.scanner.SetCoverageScale(1)
-	p.scanner.SetPaint(rasterx.Paint{})
-	p.dasher.EndDraw()
-	p.currentColor = nil
-	if p.clips != nil {
-		p.clips.scanner.Dest = nil
-		p.clips.scanner.SetCoverageScale(1)
-		p.clips.scanner.SetPaint(rasterx.Paint{})
-		p.clips.dasher.EndDraw()
-		p.clips.currentColor = nil
-	}
+	// Drop references to the caller's image and options and cap oversized
+	// scratch buffers while keeping per-document gradient caches warm.
+	p.releaseWith(false)
 	r.fr.reset()
 
 	if err != nil {

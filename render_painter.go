@@ -117,9 +117,16 @@ func newPainter(width, height int, dest *image.RGBA, targ image.Rectangle) *pain
 	return &painter{scanner: s, dasher: rasterx.NewDasher(width, height, s)}
 }
 
-// Release lets go of the target and of the last paints, which may hold a
-// mask, so that p can be kept for another drawing.
+// release lets go of the target and of the last paints, which may hold a
+// mask, so that p can be kept for another drawing in painterPool.
 func (p *painter) release() {
+	p.releaseWith(true)
+}
+
+// releaseWith resets per-draw references and caps oversized scratch buffers.
+// When clearGradCache is false (stateful Renderer bound to one Document),
+// gradCache stays warm up to its entry cap.
+func (p *painter) releaseWith(clearGradCache bool) {
 	p.scanner.Dest = nil
 	p.scanner.DestAlpha = nil
 	p.scanner.SetAlphaMask(nil)
@@ -142,7 +149,7 @@ func (p *painter) release() {
 	}
 	if len(p.gradCache) > 256 {
 		p.gradCache = nil
-	} else {
+	} else if clearGradCache {
 		clear(p.gradCache)
 	}
 	if len(p.gradTables) > 256 {
@@ -174,13 +181,13 @@ func (p *painter) release() {
 		p.dash = nil
 	}
 	if p.clips != nil {
-		p.clips.release()
+		p.clips.releaseWith(clearGradCache)
 	}
 	if p.patPainter != nil {
-		p.patPainter.release()
+		p.patPainter.releaseWith(clearGradCache)
 	}
 	if p.filters != nil {
-		p.filters.release()
+		p.filters.releaseWith(clearGradCache)
 	}
 	p.filterWork = nil
 	p.imgSpan = imageSpan{}
