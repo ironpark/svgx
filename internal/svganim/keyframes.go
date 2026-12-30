@@ -45,6 +45,7 @@ func (b *builderImpl) Compile(sv SceneView) (*AnimSet, *Stylesheet, []Diag) {
 	for _, text := range b.styles {
 		ssImpl.parseCSSInto(text, &ssImpl.rules, ssImpl.keyframes, &diags)
 	}
+	ssImpl.arena = cssArena{} // drop unused slab tail capacity now that parsing is done
 	ssImpl.layers.order()
 	ssImpl.buildIndex()
 	ssImpl.prepare(sv, &diags)

@@ -30,6 +30,18 @@ func (ss *stylesheetImpl) buildIndex() {
 		return &ss.byAttr[pos]
 	}
 
+	pushRef := func(m *map[string]int32, key string, ref selectorRef) {
+		if *m == nil {
+			*m = make(map[string]int32)
+		}
+		head := (*m)[key]
+		ss.refNodes = append(ss.refNodes, refNode{ruleIdx: ref.ruleIdx, selIdx: ref.selIdx, next: head})
+		(*m)[key] = int32(len(ss.refNodes))
+	}
+	if len(ss.rules) > 0 {
+		ss.refNodes = make([]refNode, 0, len(ss.rules))
+	}
+
 	for ri := range ss.rules {
 		sels := ss.rules[ri].selectors
 		for si := range sels {
@@ -55,15 +67,9 @@ func (ss *stylesheetImpl) buildIndex() {
 
 			switch {
 			case rc.id != "":
-				if ss.byID == nil {
-					ss.byID = make(map[string][]selectorRef)
-				}
-				ss.byID[rc.id] = append(ss.byID[rc.id], ref)
+				pushRef(&ss.byID, rc.id, ref)
 			case len(rc.classes) > 0:
-				if ss.byClass == nil {
-					ss.byClass = make(map[string][]selectorRef)
-				}
-				ss.byClass[rc.classes[0]] = append(ss.byClass[rc.classes[0]], ref)
+				pushRef(&ss.byClass, rc.classes[0], ref)
 			case exactIdx >= 0:
 				a := rc.attrs[exactIdx]
 				b := getAttrBucket(a.name)
@@ -80,11 +86,7 @@ func (ss *stylesheetImpl) buildIndex() {
 					b.exact[a.val] = append(b.exact[a.val], ref)
 				}
 			case rc.tag != "":
-				if ss.byTag == nil {
-					ss.byTag = make(map[string][]selectorRef)
-				}
-				key := strings.ToLower(rc.tag)
-				ss.byTag[key] = append(ss.byTag[key], ref)
+				pushRef(&ss.byTag, asciiLowerString(rc.tag), ref)
 			case len(rc.attrs) > 0:
 				b := getAttrBucket(rc.attrs[0].name)
 				b.other = append(b.other, ref)
@@ -149,12 +151,22 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 			}
 		}
 	}
+	testChain := func(head int32) {
+		for head > 0 {
+			node := ss.refNodes[head-1]
+			sel := ss.rules[node.ruleIdx].selectors[node.selIdx]
+			if ss.matchSelector(sel, sv, e) {
+				record(node.ruleIdx, sel.spec)
+			}
+			head = node.next
+		}
+	}
 
 	if ss.indexed {
 		if len(ss.byID) > 0 {
 			if id := sv.ID(e); id != "" {
-				if refs := ss.byID[id]; len(refs) > 0 {
-					testRefs(refs)
+				if head := ss.byID[id]; head > 0 {
+					testChain(head)
 				}
 			}
 		}
@@ -165,8 +177,8 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 					if i > 0 && slices.Contains(elemClasses[:i], cls) {
 						continue
 					}
-					if refs := ss.byClass[cls]; len(refs) > 0 {
-						testRefs(refs)
+					if head := ss.byClass[cls]; head > 0 {
+						testChain(head)
 					}
 				}
 			} else {
@@ -176,16 +188,16 @@ func declsForImpl(s *Stylesheet, sv SceneView, e ElemID) []Decl {
 						continue
 					}
 					seen[cls] = struct{}{}
-					if refs := ss.byClass[cls]; len(refs) > 0 {
-						testRefs(refs)
+					if head := ss.byClass[cls]; head > 0 {
+						testChain(head)
 					}
 				}
 			}
 		}
 		if len(ss.byTag) > 0 {
 			if tag := sv.Tag(e); tag != "" {
-				if refs := ss.byTag[strings.ToLower(tag)]; len(refs) > 0 {
-					testRefs(refs)
+				if head := ss.byTag[asciiLowerString(tag)]; head > 0 {
+					testChain(head)
 				}
 			}
 		}

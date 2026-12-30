@@ -11,6 +11,176 @@ import (
 	"github.com/ironpark/svgx/internal/svganim"
 )
 
+type resolvedMarker struct {
+	ready         bool
+	valid         bool
+	mElem         svganim.ElemID
+	def           *element
+	pm            parsedMarker
+	overflows     bool
+	boxPath       rasterx.Path
+	baseState     evalState
+	mNode         rasterx.Matrix2D
+	hasMNode      bool
+	elemOpacity   float64
+	mClipID       string
+	mMaskID       string
+	mcElem        svganim.ElemID
+	mmElem        svganim.ElemID
+	mBBox         svganim.Rect
+	hasMBBox      bool
+	isolateMarker bool
+}
+
+func (ev *evaluator) resolveMarker(id string, parentScope int32, context *contextPaints) resolvedMarker {
+	sc := ev.sc
+	rm := resolvedMarker{ready: true, mcElem: -1, mmElem: -1}
+	if id == "" {
+		return rm
+	}
+	mElem, ok := sc.markers[id]
+	if !ok {
+		return rm
+	}
+	def := &sc.elems[mElem]
+	sp := def.spec
+	displayNone := false
+	localM := rasterx.Identity
+	var origin [2]svganim.OriginAxis
+	hasOrigin := false
+	var tbox transformBoxKind
+
+	pm := sc.markerSpecs[mElem]
+	if ev.opts.animate && sc.animSet != nil {
+		if mMask := sc.animSet.AnimatedProps(mElem); mMask.Any() {
+			ev.applyMarkerAnimations(mElem, mMask, &pm)
+		}
+	}
+	if pm.w <= 0 || pm.h <= 0 || (pm.hasViewBox && (pm.viewBox.W <= 0 || pm.viewBox.H <= 0)) {
+		return rm
+	}
+
+	mState := ev.defState(mElem, rasterx.Identity, parentScope)
+	mState.context = context
+	elemOpacity := 1.0
+	mClipID := ""
+	mMaskID := ""
+	if sp != nil {
+		displayNone = sp.bits&pbDisplay != 0 && sp.displayNone
+		if sp.bits&pbOpacity != 0 {
+			elemOpacity = sp.opacity
+		}
+		if sp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
+			domClip, domMask := sc.domInheritedClipMask(mElem)
+			if sp.bits&pbClipPathInherit != 0 {
+				mClipID = domClip
+			}
+			if sp.bits&pbMaskInherit != 0 {
+				mMaskID = domMask
+			}
+		}
+		if sp.bits&pbClipPath != 0 && sp.extra != nil {
+			mClipID = sp.extra.clipID
+		}
+		if sp.bits&pbMask != 0 && sp.extra != nil {
+			mMaskID = sp.extra.maskID
+		}
+		if ex := sp.extra; ex != nil {
+			if sp.bits&pbTransform != 0 && !ex.xformHasPct {
+				localM = ex.xform
+			}
+			origin = ex.origin
+			hasOrigin = sp.bits&pbTransformOrigin != 0
+			tbox = ex.tbox
+		}
+	}
+
+	var dummyGeom geometry
+	var dummyAnim bool
+	xformAnimated := false
+	baseMState := mState
+	if ev.opts.animate && sc.animSet != nil {
+		if mask := sc.animSet.AnimatedProps(mElem); mask.Any() {
+			ev.applyAnimations(mElem, def, mask, &mState, baseMState, &elemOpacity, &displayNone,
+				&localM, &xformAnimated, &origin, &hasOrigin, &tbox, &dummyGeom, &dummyAnim)
+		}
+	}
+	if !xformAnimated && sp != nil && sp.extra != nil && sp.bits&pbTransform != 0 && sp.extra.hasXformVal && sp.extra.xformHasPct {
+		localM = sc.resolveTransformValue(mElem, sp.extra.xformVal, tbox)
+	}
+	var ov *NodeOverride
+	if def.id != "" && len(ev.opts.overrides) > 0 {
+		if o, ok := ev.opts.overrides[def.id]; ok && !o.IsZero() {
+			ov = &o
+			applyNodeOverrideState(ov, &mState, baseMState, &elemOpacity, &displayNone, true)
+		}
+	}
+	if displayNone {
+		return rm
+	}
+	mBase := localM
+	if hasOrigin && mBase != rasterx.Identity {
+		ox, oy := sc.resolveOrigin(mElem, origin, tbox)
+		if ox != 0 || oy != 0 {
+			mBase = rasterx.Identity.Translate(ox, oy).Mult(mBase).Translate(-ox, -oy)
+		}
+	}
+	mNode := mBase
+	if ov != nil {
+		mNode = applyOverrideTransform(sc, mElem, mBase, ov)
+	}
+	mState.inheritedClipID = mClipID
+	mState.inheritedMaskID = mMaskID
+	elemOpacity = max(0, min(elemOpacity, 1))
+
+	mcElem := svganim.ElemID(-1)
+	if mClipID != "" {
+		if cid, ok := sc.clips[mClipID]; ok && sc.elems[cid].tag == "clipPath" {
+			mcElem = cid
+		}
+	}
+	mmElem := svganim.ElemID(-1)
+	if mMaskID != "" {
+		if mid, ok := sc.clips[mMaskID]; ok && sc.elems[mid].tag == "mask" {
+			mmElem = mid
+		}
+	}
+	var mBBox svganim.Rect
+	var hasMBBox bool
+	if (mcElem >= 0 && sc.clipDefNeedsOBB(mcElem, false)) ||
+		(mmElem >= 0 && sc.clipDefNeedsOBB(mmElem, true)) {
+		mBBox, hasMBBox = sc.elemLocalBounds(mElem)
+	}
+
+	overflows := sc.elems[mElem].overflows()
+	var boxPath rasterx.Path
+	if !overflows {
+		box := pm.box()
+		from := len(ev.fr.pathScratch)
+		buildRect(&ev.fr.pathScratch, box.X, box.Y, box.W, box.H, 0, 0, false, false)
+		boxPath = ev.fr.pathScratch[from:len(ev.fr.pathScratch):len(ev.fr.pathScratch)]
+	}
+
+	rm.valid = true
+	rm.mElem = mElem
+	rm.def = def
+	rm.pm = pm
+	rm.overflows = overflows
+	rm.boxPath = boxPath
+	rm.baseState = mState
+	rm.mNode = mNode
+	rm.hasMNode = mNode != rasterx.Identity
+	rm.elemOpacity = elemOpacity
+	rm.mClipID = mClipID
+	rm.mMaskID = mMaskID
+	rm.mcElem = mcElem
+	rm.mmElem = mmElem
+	rm.mBBox = mBBox
+	rm.hasMBBox = hasMBBox
+	rm.isolateMarker = elemOpacity < 1 || mmElem >= 0
+	return rm
+}
+
 // emitMarkers draws the markers of the shape e, evaluated to st.
 func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated bool, st *evalState) {
 	markers := st.style.markers
@@ -34,6 +204,7 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 		ev.markerDepth--
 	}()
 
+	var resolved [3]resolvedMarker
 	for i, v := range vs {
 		which, first := 1, false
 		switch i {
@@ -42,143 +213,38 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 		case len(vs) - 1:
 			which = 2
 		}
-		id := markers[which]
-		if id == "" {
+		rm := &resolved[which]
+		if !rm.ready {
+			*rm = ev.resolveMarker(markers[which], st.scope, context)
+		}
+		if !rm.valid {
 			continue
 		}
-		mElem, ok := sc.markers[id]
-		if !ok {
-			continue
-		}
-		def := &sc.elems[mElem]
-		sp := def.spec
-		displayNone := false
-		localM := rasterx.Identity
-		var origin [2]svganim.OriginAxis
-		hasOrigin := false
-		var tbox transformBoxKind
 
-		pm := sc.markerSpecs[mElem]
-		if ev.opts.animate && sc.animSet != nil {
-			if mMask := sc.animSet.AnimatedProps(mElem); mMask.Any() {
-				ev.applyMarkerAnimations(mElem, mMask, &pm)
-			}
+		mElem := rm.mElem
+		def := rm.def
+		mWorld := rm.pm.place(st.world, v, first, st.style.lineWidth)
+		mState := rm.baseState
+		mState.world = mWorld
+		if !rm.overflows {
+			mState.scope = ev.pushPathClip(mWorld, rm.boxPath, true, mState.scope)
 		}
-		if pm.w <= 0 || pm.h <= 0 || (pm.hasViewBox && (pm.viewBox.W <= 0 || pm.viewBox.H <= 0)) {
-			continue
-		}
-		mWorld := pm.place(st.world, v, first, st.style.lineWidth)
-		mState := ev.defState(mElem, mWorld, st.scope)
-		mState.context = context
-		if !sc.elems[mElem].overflows() {
-			mState.scope = ev.pushBoxClip(mWorld, pm.box(), mState.scope)
-		}
-		elemOpacity := 1.0
-		mClipID := ""
-		mMaskID := ""
-		if sp != nil {
-			displayNone = sp.bits&pbDisplay != 0 && sp.displayNone
-			if sp.bits&pbOpacity != 0 {
-				elemOpacity = sp.opacity
-			}
-			if sp.bits&(pbClipPathInherit|pbMaskInherit) != 0 {
-				domClip, domMask := sc.domInheritedClipMask(mElem)
-				if sp.bits&pbClipPathInherit != 0 {
-					mClipID = domClip
-				}
-				if sp.bits&pbMaskInherit != 0 {
-					mMaskID = domMask
-				}
-			}
-			if sp.bits&pbClipPath != 0 && sp.extra != nil {
-				mClipID = sp.extra.clipID
-			}
-			if sp.bits&pbMask != 0 && sp.extra != nil {
-				mMaskID = sp.extra.maskID
-			}
-			if ex := sp.extra; ex != nil {
-				if sp.bits&pbTransform != 0 && !ex.xformHasPct {
-					localM = ex.xform
-				}
-				origin = ex.origin
-				hasOrigin = sp.bits&pbTransformOrigin != 0
-				tbox = ex.tbox
-			}
+		if rm.hasMNode {
+			mState.world = mWorld.Mult(rm.mNode)
 		}
 
-		var dummyGeom geometry
-		var dummyAnim bool
-		xformAnimated := false
-		baseMState := mState
-		if ev.opts.animate && sc.animSet != nil {
-			if mask := sc.animSet.AnimatedProps(mElem); mask.Any() {
-				ev.applyAnimations(mElem, def, mask, &mState, baseMState, &elemOpacity, &displayNone,
-					&localM, &xformAnimated, &origin, &hasOrigin, &tbox, &dummyGeom, &dummyAnim)
-			}
-		}
-		if !xformAnimated && sp != nil && sp.extra != nil && sp.bits&pbTransform != 0 && sp.extra.hasXformVal && sp.extra.xformHasPct {
-			localM = sc.resolveTransformValue(mElem, sp.extra.xformVal, tbox)
-		}
-		var ov *NodeOverride
-		if def.id != "" && len(ev.opts.overrides) > 0 {
-			if o, ok := ev.opts.overrides[def.id]; ok && !o.IsZero() {
-				ov = &o
-				applyNodeOverrideState(ov, &mState, baseMState, &elemOpacity, &displayNone, true)
-			}
-		}
-		if displayNone {
-			continue
-		}
-		mBase := localM
-		if hasOrigin && mBase != rasterx.Identity {
-			ox, oy := sc.resolveOrigin(mElem, origin, tbox)
-			if ox != 0 || oy != 0 {
-				mBase = rasterx.Identity.Translate(ox, oy).Mult(mBase).Translate(-ox, -oy)
-			}
-		}
-		mNode := mBase
-		if ov != nil {
-			mNode = applyOverrideTransform(sc, mElem, mBase, ov)
-		}
-		if mNode != rasterx.Identity {
-			mState.world = mWorld.Mult(mNode)
-		}
-		mState.inheritedClipID = mClipID
-		mState.inheritedMaskID = mMaskID
-		elemOpacity = max(0, min(elemOpacity, 1))
-
-		mcElem := svganim.ElemID(-1)
-		if mClipID != "" {
-			if cid, ok := sc.clips[mClipID]; ok && sc.elems[cid].tag == "clipPath" {
-				mcElem = cid
-			}
-		}
-		mmElem := svganim.ElemID(-1)
-		if mMaskID != "" {
-			if mid, ok := sc.clips[mMaskID]; ok && sc.elems[mid].tag == "mask" {
-				mmElem = mid
-			}
-		}
-		var mBBox svganim.Rect
-		var hasMBBox bool
-		if (mcElem >= 0 && sc.clipDefNeedsOBB(mcElem, false)) ||
-			(mmElem >= 0 && sc.clipDefNeedsOBB(mmElem, true)) {
-			mBBox, hasMBBox = sc.elemLocalBounds(mElem)
-		}
-
-		isolateMarker := elemOpacity < 1 || mmElem >= 0
 		var mGrpIdx int32 = -1
 		var mGrpBegin int
-		if isolateMarker {
+		if rm.isolateMarker {
 			gScope := mState.scope
-			if mcElem >= 0 {
-				gScope = ev.pushClipScope(mcElem, false, mState.world, mBBox, hasMBBox, gScope)
+			if rm.mcElem >= 0 {
+				gScope = ev.pushClipScope(rm.mcElem, false, mState.world, rm.mBBox, rm.hasMBBox, gScope)
 				if ev.err != nil {
 					return
 				}
 			}
-			if mmElem >= 0 {
-				gScope = ev.pushClipScope(mmElem, true, mState.world, mBBox, hasMBBox, gScope)
+			if rm.mmElem >= 0 {
+				gScope = ev.pushClipScope(rm.mmElem, true, mState.world, rm.mBBox, rm.hasMBBox, gScope)
 				if ev.err != nil {
 					return
 				}
@@ -187,7 +253,7 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 			mState.scope = -1
 			mGrpIdx = int32(len(ev.fr.groups))
 			ev.fr.groups = append(ev.fr.groups, groupSpec{
-				opacity: elemOpacity,
+				opacity: rm.elemOpacity,
 				scope:   gScope,
 			})
 			mGrpBegin = len(*ev.destItems)
@@ -198,9 +264,9 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 				visible: true,
 			})
 		} else {
-			mState.accOpacity = elemOpacity
-			if mcElem >= 0 {
-				mState.scope = ev.pushClipScope(mcElem, false, mState.world, mBBox, hasMBBox, mState.scope)
+			mState.accOpacity = rm.elemOpacity
+			if rm.mcElem >= 0 {
+				mState.scope = ev.pushClipScope(rm.mcElem, false, mState.world, rm.mBBox, rm.hasMBBox, mState.scope)
 				if ev.err != nil {
 					return
 				}
@@ -225,7 +291,7 @@ func (ev *evaluator) emitMarkers(e *element, path rasterx.Path, geomAnimated boo
 		}
 		ev.ancStack = ev.ancStack[:oldAncLen]
 		ev.depth--
-		if isolateMarker {
+		if rm.isolateMarker {
 			ev.closeIsolatedGroup(mElem, mGrpIdx, mGrpBegin)
 		}
 	}

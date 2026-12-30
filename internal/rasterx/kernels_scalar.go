@@ -543,10 +543,16 @@ func compositeUnmaskedOpacityRowScalar(dRow, sRow []uint8, op16 uint32) {
 	//   sa*op16 / 0xffff == (sa8*op16) / 255
 	//   (d*0x101*a + sr8*0x101*op16) / 0xffff == (d*a + sr8*op16) / 255.
 	// Max (d*a + sr8*op16) <= 33,422,850 (never overflows uint32 even for super-luminous pixels).
-	for i := 0; i < nBytes; i += 4 {
+	i := 0
+	for i < nBytes {
+		if i+8 <= nBytes && binary.LittleEndian.Uint64(sRow[i:i+8]) == 0 {
+			i += 8
+			continue
+		}
 		s := sRow[i : i+4 : i+4]
 		sp := binary.LittleEndian.Uint32(s)
 		if sp == 0 {
+			i += 4
 			continue
 		}
 		sr8 := sp & 0xff
@@ -561,6 +567,7 @@ func compositeUnmaskedOpacityRowScalar(dRow, sRow []uint8, op16 uint32) {
 		b := min(((dp>>16)&0xff)*a+sb8*op16, 0xffff*255) / 255 >> 8
 		al := ((dp>>24)*a + sa8*op16) / 255 >> 8
 		binary.LittleEndian.PutUint32(d, r|(g<<8)|(b<<16)|(al<<24))
+		i += 4
 	}
 }
 
@@ -631,23 +638,37 @@ func compositeMaskedOpacityRowScalar(dRow, sRow, mRow []uint8, op16 uint32) {
 	mRow = mRow[:w:w]
 	op64 := uint64(op16)
 	const maxNum = uint64(0xffff * 0xffff) // 0xfffe0001; min(v, maxNum)/0xffff == min(v/0xffff, 0xffff)
-	for x, am8 := range mRow {
+	for x := 0; x < w; {
+		if x+4 <= w && binary.LittleEndian.Uint32(mRow[x:x+4]) == 0 {
+			x += 4
+			continue
+		}
+		am8 := mRow[x]
 		if am8 == 0 {
+			x++
 			continue
 		}
 		i := 4 * x
 		s := sRow[i : i+4 : i+4]
-		sr8, sg8, sb8, sa8 := uint32(s[0]), uint32(s[1]), uint32(s[2]), uint32(s[3])
-		if sr8|sg8|sb8|sa8 == 0 {
+		sp := binary.LittleEndian.Uint32(s)
+		if sp == 0 {
+			x++
 			continue
 		}
+		sr8 := sp & 0xff
+		sg8 := (sp >> 8) & 0xff
+		sb8 := (sp >> 16) & 0xff
+		sa8 := sp >> 24
 		d := dRow[i : i+4 : i+4]
+		dp := binary.LittleEndian.Uint32(d)
 		if am8 == 255 {
 			a := 0xffff - (sa8*op16)/255
-			d[0] = uint8(min(uint32(d[0])*a+sr8*op16, 0xffff*255) / 255 >> 8)
-			d[1] = uint8(min(uint32(d[1])*a+sg8*op16, 0xffff*255) / 255 >> 8)
-			d[2] = uint8(min(uint32(d[2])*a+sb8*op16, 0xffff*255) / 255 >> 8)
-			d[3] = uint8((uint32(d[3])*a + sa8*op16) / 255 >> 8)
+			r := min((dp&0xff)*a+sr8*op16, 0xffff*255) / 255 >> 8
+			g := min(((dp>>8)&0xff)*a+sg8*op16, 0xffff*255) / 255 >> 8
+			b := min(((dp>>16)&0xff)*a+sb8*op16, 0xffff*255) / 255 >> 8
+			al := ((dp>>24)*a + sa8*op16) / 255 >> 8
+			binary.LittleEndian.PutUint32(d, r|(g<<8)|(b<<16)|(al<<24))
+			x++
 			continue
 		}
 		am257 := uint32(am8) * 0x101
@@ -659,10 +680,12 @@ func compositeMaskedOpacityRowScalar(dRow, sRow, mRow []uint8, op16 uint32) {
 		a257 := uint64(a * 0x101)
 		// Clamp in uint64 to 0xfffe0001 before dividing in uint32:
 		// avoids 64-bit UMULH division and handles super-luminous pixels branchlessly.
-		d[0] = uint8(uint32(min(uint64(d[0])*a257+uint64(sr)*op64, maxNum)) / 0xffff >> 8)
-		d[1] = uint8(uint32(min(uint64(d[1])*a257+uint64(sg)*op64, maxNum)) / 0xffff >> 8)
-		d[2] = uint8(uint32(min(uint64(d[2])*a257+uint64(sb)*op64, maxNum)) / 0xffff >> 8)
-		d[3] = uint8(uint32(uint64(d[3])*a257+uint64(sa)*op64) / 0xffff >> 8)
+		r := uint32(min(uint64(dp&0xff)*a257+uint64(sr)*op64, maxNum)) / 0xffff >> 8
+		g := uint32(min(uint64((dp>>8)&0xff)*a257+uint64(sg)*op64, maxNum)) / 0xffff >> 8
+		b := uint32(min(uint64((dp>>16)&0xff)*a257+uint64(sb)*op64, maxNum)) / 0xffff >> 8
+		al := uint32(uint64(dp>>24)*a257+uint64(sa)*op64) / 0xffff >> 8
+		binary.LittleEndian.PutUint32(d, r|(g<<8)|(b<<16)|(al<<24))
+		x++
 	}
 }
 
@@ -738,13 +761,12 @@ func luminanceAlphaRowScalar(dst, srcRGBA []uint8) {
 
 //go:noinline
 func blendGradOpaquePartial(q []uint8, ma uint32, r8, g8, b8 uint8) {
-	a257 := (0xffff - ma) * 0x101
-	ma257 := ma * 0x101
+	a := 0xffff - ma
 	dp := binary.LittleEndian.Uint32(q)
-	r := ((dp&0xff)*a257 + uint32(r8)*ma257) / 0xffff >> 8
-	g := (((dp>>8)&0xff)*a257 + uint32(g8)*ma257) / 0xffff >> 8
-	b := (((dp>>16)&0xff)*a257 + uint32(b8)*ma257) / 0xffff >> 8
-	al := ((dp>>24)*a257 + 0xffff*ma) / 0xffff >> 8
+	r := ((dp&0xff)*a + uint32(r8)*ma) / 255 >> 8
+	g := (((dp>>8)&0xff)*a + uint32(g8)*ma) / 255 >> 8
+	b := (((dp>>16)&0xff)*a + uint32(b8)*ma) / 255 >> 8
+	al := ((dp>>24)*a + 255*ma) / 255 >> 8
 	binary.LittleEndian.PutUint32(q, r|(g<<8)|(b<<16)|(al<<24))
 }
 
@@ -790,18 +812,47 @@ func gradLinearOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0 int,
 
 	firstR8, firstG8, firstB8 := uint8(st.first.R>>8), uint8(st.first.G>>8), uint8(st.first.B>>8)
 	lastR8, lastG8, lastB8 := uint8(st.last.R>>8), uint8(st.last.G>>8), uint8(st.last.B>>8)
+	firstPx := uint32(firstR8) | uint32(firstG8)<<8 | uint32(firstB8)<<16 | 0xff000000
+	lastPx := uint32(lastR8) | uint32(lastG8)<<8 | uint32(lastB8)<<16 | 0xff000000
 	s0Off := stops[0].offset
 	sLastOff := stops[nStops-1].offset
 	s1, s2 := &stops[0], &stops[1]
 	off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-	r1, g1, b1 := s1.rf, s1.gf, s1.bf
-	r2, g2, b2 := s2.rf, s2.gf, s2.bf
+	const inv256 = 1.0 / 256.0
+	r1, g1, b1 := s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+	r2, g2, b2 := s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 
 	// Axis-aligned horizontal gradient (dy == 0, toGrad.B == +0.0, finite gy-p1y): gy term is +-0.0.
 	if dy == 0 && math.Float64bits(aB) == 0 && x0 >= 0 && dy*(((0.0+fyD)+aF)-p1y) == 0 {
 		if nStops == 2 && s0Off == 0 && sLastOff == 1 {
-			for i, ma := range mask {
+			for i := 0; i < n; {
+				ma := mask[i]
 				if ma == 0 {
+					i++
+					for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+						i += 4
+					}
+					continue
+				}
+				if ma == 0xffff {
+					for ; i < n && mask[i] == 0xffff; i++ {
+						fx := float64(x0+i) + 0.5
+						gx := (float64(fx*aA) + fyC) + aE
+						t := float64(dx*(gx-p1x)) / d
+						var px uint32
+						if t >= 1 {
+							px = lastPx
+						} else if !(t > 0) {
+							px = firstPx
+						} else {
+							om := 1 - t
+							r8 := uint8(float64(r1*om) + float64(r2*t))
+							g8 := uint8(float64(g1*om) + float64(g2*t))
+							b8 := uint8(float64(b1*om) + float64(b2*t))
+							px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+						}
+						binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+					}
 					continue
 				}
 				fx := float64(x0+i) + 0.5
@@ -814,71 +865,120 @@ func gradLinearOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0 int,
 					r8, g8, b8 = firstR8, firstG8, firstB8
 				} else {
 					om := 1 - t
-					r8 = uint8((float64(r1*om) + float64(r2*t)) / 256)
-					g8 = uint8((float64(g1*om) + float64(g2*t)) / 256)
-					b8 = uint8((float64(b1*om) + float64(b2*t)) / 256)
+					r8 = uint8(float64(r1*om) + float64(r2*t))
+					g8 = uint8(float64(g1*om) + float64(g2*t))
+					b8 = uint8(float64(b1*om) + float64(b2*t))
 				}
-				q := pix[4*i : 4*i+4 : 4*i+4]
-				if ma == 0xffff {
-					q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-					continue
-				}
-				m32 := uint32(ma)
-				a := 0xffff - m32
-				q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-				q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-				q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-				q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+				blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+				i++
 			}
 			return
 		}
 		seg := 1
-		for i, ma := range mask {
+		for i := 0; i < n; {
+			ma := mask[i]
 			if ma == 0 {
+				i++
+				for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+					i += 4
+				}
+				continue
+			}
+			if ma == 0xffff {
+				for ; i < n && mask[i] == 0xffff; i++ {
+					fx := float64(x0+i) + 0.5
+					gx := (float64(fx*aA) + fyC) + aE
+					t := float64(dx*(gx-p1x)) / d
+					var px uint32
+					if t >= 1 || t > sLastOff {
+						px = lastPx
+					} else if !(t > 0) || !(t > s0Off) {
+						px = firstPx
+					} else {
+						if !(t > off1) || t > off2 {
+							seg = findGradStop(stops, seg, t)
+							s1, s2 = &stops[seg-1], &stops[seg]
+							off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+							r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+							r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+						}
+						tp := (t - off1) / span
+						om := 1 - tp
+						r8 := uint8(float64(r1*om) + float64(r2*tp))
+						g8 := uint8(float64(g1*om) + float64(g2*tp))
+						b8 := uint8(float64(b1*om) + float64(b2*tp))
+						px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+					}
+					binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+				}
 				continue
 			}
 			fx := float64(x0+i) + 0.5
 			gx := (float64(fx*aA) + fyC) + aE
 			t := float64(dx*(gx-p1x)) / d
 			var r8, g8, b8 uint8
-			if t >= 1 {
+			if t >= 1 || t > sLastOff {
 				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else if !(t > 0) || !(t > s0Off) {
 				r8, g8, b8 = firstR8, firstG8, firstB8
-			} else if t > sLastOff {
-				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else {
 				if !(t > off1) || t > off2 {
 					seg = findGradStop(stops, seg, t)
 					s1, s2 = &stops[seg-1], &stops[seg]
 					off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-					r1, g1, b1 = s1.rf, s1.gf, s1.bf
-					r2, g2, b2 = s2.rf, s2.gf, s2.bf
+					r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+					r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 				}
 				tp := (t - off1) / span
 				om := 1 - tp
-				r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-				g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-				b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
+				r8 = uint8(float64(r1*om) + float64(r2*tp))
+				g8 = uint8(float64(g1*om) + float64(g2*tp))
+				b8 = uint8(float64(b1*om) + float64(b2*tp))
 			}
-			q := pix[4*i : 4*i+4 : 4*i+4]
-			if ma == 0xffff {
-				q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-				continue
-			}
-			m32 := uint32(ma)
-			a := 0xffff - m32
-			q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-			q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-			q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-			q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+			blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+			i++
 		}
 		return
 	}
 
 	seg := 1
-	for i, ma := range mask {
+	for i := 0; i < n; {
+		ma := mask[i]
 		if ma == 0 {
+			i++
+			for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+				i += 4
+			}
+			continue
+		}
+		if ma == 0xffff {
+			for ; i < n && mask[i] == 0xffff; i++ {
+				fx := float64(x0+i) + 0.5
+				gx := (float64(fx*aA) + fyC) + aE
+				gy := (float64(fx*aB) + fyD) + aF
+				t := (float64(dx*(gx-p1x)) + float64(dy*(gy-p1y))) / d
+				var px uint32
+				if t >= 1 || t > sLastOff {
+					px = lastPx
+				} else if !(t > 0) || !(t > s0Off) {
+					px = firstPx
+				} else {
+					if !(t > off1) || t > off2 {
+						seg = findGradStop(stops, seg, t)
+						s1, s2 = &stops[seg-1], &stops[seg]
+						off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+						r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+						r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+					}
+					tp := (t - off1) / span
+					om := 1 - tp
+					r8 := uint8(float64(r1*om) + float64(r2*tp))
+					g8 := uint8(float64(g1*om) + float64(g2*tp))
+					b8 := uint8(float64(b1*om) + float64(b2*tp))
+					px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+				}
+				binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+			}
 			continue
 		}
 		fx := float64(x0+i) + 0.5
@@ -886,37 +986,26 @@ func gradLinearOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0 int,
 		gy := (float64(fx*aB) + fyD) + aF
 		t := (float64(dx*(gx-p1x)) + float64(dy*(gy-p1y))) / d
 		var r8, g8, b8 uint8
-		if t >= 1 {
+		if t >= 1 || t > sLastOff {
 			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else if !(t > 0) || !(t > s0Off) {
 			r8, g8, b8 = firstR8, firstG8, firstB8
-		} else if t > sLastOff {
-			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else {
 			if !(t > off1) || t > off2 {
 				seg = findGradStop(stops, seg, t)
 				s1, s2 = &stops[seg-1], &stops[seg]
 				off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-				r1, g1, b1 = s1.rf, s1.gf, s1.bf
-				r2, g2, b2 = s2.rf, s2.gf, s2.bf
+				r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+				r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 			}
 			tp := (t - off1) / span
 			om := 1 - tp
-			r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-			g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-			b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
+			r8 = uint8(float64(r1*om) + float64(r2*tp))
+			g8 = uint8(float64(g1*om) + float64(g2*tp))
+			b8 = uint8(float64(b1*om) + float64(b2*tp))
 		}
-		q := pix[4*i : 4*i+4 : 4*i+4]
-		if ma == 0xffff {
-			q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-			continue
-		}
-		m32 := uint32(ma)
-		a := 0xffff - m32
-		q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-		q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-		q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-		q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+		blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+		i++
 	}
 }
 
@@ -1044,63 +1133,174 @@ func gradRadialCenteredOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16,
 
 	firstR8, firstG8, firstB8 := uint8(st.first.R>>8), uint8(st.first.G>>8), uint8(st.first.B>>8)
 	lastR8, lastG8, lastB8 := uint8(st.last.R>>8), uint8(st.last.G>>8), uint8(st.last.B>>8)
+	firstPx := uint32(firstR8) | uint32(firstG8)<<8 | uint32(firstB8)<<16 | 0xff000000
+	lastPx := uint32(lastR8) | uint32(lastG8)<<8 | uint32(lastB8)<<16 | 0xff000000
 	s0Off := stops[0].offset
 	sLastOff := stops[nStops-1].offset
 	seg := 1
 	s1, s2 := &stops[0], &stops[1]
 	off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-	r1, g1, b1 := s1.rf, s1.gf, s1.bf
-	r2c, g2c, b2c := s2.rf, s2.gf, s2.bf
+	const inv256 = 1.0 / 256.0
+	r1, g1, b1 := s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+	r2c, g2c, b2c := s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 
 	// Axis-aligned fast path: toGrad.B == +0.0 and fx > 0 => dy and (dy*dy)/r2 are row-constant.
 	if math.Float64bits(aB) == 0 && x0 >= 0 {
 		dy := ((0.0 + fyD) + aF) - cy
 		dy2r2 := float64((dy * dy) / r2)
-		for i, ma := range mask {
+		if nStops == 2 && s0Off == 0 && sLastOff == 1 {
+			for i := 0; i < n; {
+				ma := mask[i]
+				if ma == 0 {
+					i++
+					for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+						i += 4
+					}
+					continue
+				}
+				if ma == 0xffff {
+					for ; i < n && mask[i] == 0xffff; i++ {
+						fx := float64(x0+i) + 0.5
+						dx := ((float64(fx*aA) + fyC) + aE) - cx
+						t := math.Sqrt(float64(dx*dx/r2) + dy2r2)
+						var px uint32
+						if t >= 1 {
+							px = lastPx
+						} else if !(t > 0) {
+							px = firstPx
+						} else {
+							om := 1 - t
+							r8 := uint8(float64(r1*om) + float64(r2c*t))
+							g8 := uint8(float64(g1*om) + float64(g2c*t))
+							b8 := uint8(float64(b1*om) + float64(b2c*t))
+							px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+						}
+						binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+					}
+					continue
+				}
+				fx := float64(x0+i) + 0.5
+				dx := ((float64(fx*aA) + fyC) + aE) - cx
+				t := math.Sqrt(float64(dx*dx/r2) + dy2r2)
+				var r8, g8, b8 uint8
+				if t >= 1 {
+					r8, g8, b8 = lastR8, lastG8, lastB8
+				} else if !(t > 0) {
+					r8, g8, b8 = firstR8, firstG8, firstB8
+				} else {
+					om := 1 - t
+					r8 = uint8(float64(r1*om) + float64(r2c*t))
+					g8 = uint8(float64(g1*om) + float64(g2c*t))
+					b8 = uint8(float64(b1*om) + float64(b2c*t))
+				}
+				blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+				i++
+			}
+			return
+		}
+		for i := 0; i < n; {
+			ma := mask[i]
 			if ma == 0 {
+				i++
+				for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+					i += 4
+				}
+				continue
+			}
+			if ma == 0xffff {
+				for ; i < n && mask[i] == 0xffff; i++ {
+					fx := float64(x0+i) + 0.5
+					dx := ((float64(fx*aA) + fyC) + aE) - cx
+					t := math.Sqrt(float64(dx*dx/r2) + dy2r2)
+					var px uint32
+					if t >= 1 || t > sLastOff {
+						px = lastPx
+					} else if !(t > 0) || !(t > s0Off) {
+						px = firstPx
+					} else {
+						if !(t > off1) || t > off2 {
+							seg = findGradStop(stops, seg, t)
+							s1, s2 = &stops[seg-1], &stops[seg]
+							off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+							r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+							r2c, g2c, b2c = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+						}
+						tp := (t - off1) / span
+						om := 1 - tp
+						r8 := uint8(float64(r1*om) + float64(r2c*tp))
+						g8 := uint8(float64(g1*om) + float64(g2c*tp))
+						b8 := uint8(float64(b1*om) + float64(b2c*tp))
+						px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+					}
+					binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+				}
 				continue
 			}
 			fx := float64(x0+i) + 0.5
 			dx := ((float64(fx*aA) + fyC) + aE) - cx
 			t := math.Sqrt(float64(dx*dx/r2) + dy2r2)
 			var r8, g8, b8 uint8
-			if t >= 1 {
+			if t >= 1 || t > sLastOff {
 				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else if !(t > 0) || !(t > s0Off) {
 				r8, g8, b8 = firstR8, firstG8, firstB8
-			} else if t > sLastOff {
-				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else {
 				if !(t > off1) || t > off2 {
 					seg = findGradStop(stops, seg, t)
 					s1, s2 = &stops[seg-1], &stops[seg]
 					off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-					r1, g1, b1 = s1.rf, s1.gf, s1.bf
-					r2c, g2c, b2c = s2.rf, s2.gf, s2.bf
+					r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+					r2c, g2c, b2c = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 				}
 				tp := (t - off1) / span
 				om := 1 - tp
-				r8 = uint8((float64(r1*om) + float64(r2c*tp)) / 256)
-				g8 = uint8((float64(g1*om) + float64(g2c*tp)) / 256)
-				b8 = uint8((float64(b1*om) + float64(b2c*tp)) / 256)
+				r8 = uint8(float64(r1*om) + float64(r2c*tp))
+				g8 = uint8(float64(g1*om) + float64(g2c*tp))
+				b8 = uint8(float64(b1*om) + float64(b2c*tp))
 			}
-			q := pix[4*i : 4*i+4 : 4*i+4]
-			if ma == 0xffff {
-				q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-				continue
-			}
-			m32 := uint32(ma)
-			a := 0xffff - m32
-			q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-			q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-			q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-			q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+			blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+			i++
 		}
 		return
 	}
 
-	for i, ma := range mask {
+	for i := 0; i < n; {
+		ma := mask[i]
 		if ma == 0 {
+			i++
+			for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+				i += 4
+			}
+			continue
+		}
+		if ma == 0xffff {
+			for ; i < n && mask[i] == 0xffff; i++ {
+				fx := float64(x0+i) + 0.5
+				dx := ((float64(fx*aA) + fyC) + aE) - cx
+				dy := ((float64(fx*aB) + fyD) + aF) - cy
+				t := math.Sqrt(float64(dx*dx/r2) + float64((dy*dy)/r2))
+				var px uint32
+				if t >= 1 || t > sLastOff {
+					px = lastPx
+				} else if !(t > 0) || !(t > s0Off) {
+					px = firstPx
+				} else {
+					if !(t > off1) || t > off2 {
+						seg = findGradStop(stops, seg, t)
+						s1, s2 = &stops[seg-1], &stops[seg]
+						off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+						r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+						r2c, g2c, b2c = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+					}
+					tp := (t - off1) / span
+					om := 1 - tp
+					r8 := uint8(float64(r1*om) + float64(r2c*tp))
+					g8 := uint8(float64(g1*om) + float64(g2c*tp))
+					b8 := uint8(float64(b1*om) + float64(b2c*tp))
+					px = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+				}
+				binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], px)
+			}
 			continue
 		}
 		fx := float64(x0+i) + 0.5
@@ -1108,37 +1308,26 @@ func gradRadialCenteredOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16,
 		dy := ((float64(fx*aB) + fyD) + aF) - cy
 		t := math.Sqrt(float64(dx*dx/r2) + float64((dy*dy)/r2))
 		var r8, g8, b8 uint8
-		if t >= 1 {
+		if t >= 1 || t > sLastOff {
 			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else if !(t > 0) || !(t > s0Off) {
 			r8, g8, b8 = firstR8, firstG8, firstB8
-		} else if t > sLastOff {
-			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else {
 			if !(t > off1) || t > off2 {
 				seg = findGradStop(stops, seg, t)
 				s1, s2 = &stops[seg-1], &stops[seg]
 				off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-				r1, g1, b1 = s1.rf, s1.gf, s1.bf
-				r2c, g2c, b2c = s2.rf, s2.gf, s2.bf
+				r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+				r2c, g2c, b2c = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 			}
 			tp := (t - off1) / span
 			om := 1 - tp
-			r8 = uint8((float64(r1*om) + float64(r2c*tp)) / 256)
-			g8 = uint8((float64(g1*om) + float64(g2c*tp)) / 256)
-			b8 = uint8((float64(b1*om) + float64(b2c*tp)) / 256)
+			r8 = uint8(float64(r1*om) + float64(r2c*tp))
+			g8 = uint8(float64(g1*om) + float64(g2c*tp))
+			b8 = uint8(float64(b1*om) + float64(b2c*tp))
 		}
-		q := pix[4*i : 4*i+4 : 4*i+4]
-		if ma == 0xffff {
-			q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-			continue
-		}
-		m32 := uint32(ma)
-		a := 0xffff - m32
-		q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-		q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-		q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-		q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+		blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+		i++
 	}
 }
 
@@ -1266,13 +1455,16 @@ func gradRadialFocalOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0
 
 	firstR8, firstG8, firstB8 := uint8(st.first.R>>8), uint8(st.first.G>>8), uint8(st.first.B>>8)
 	lastR8, lastG8, lastB8 := uint8(st.last.R>>8), uint8(st.last.G>>8), uint8(st.last.B>>8)
+	firstPx := uint32(firstR8) | uint32(firstG8)<<8 | uint32(firstB8)<<16 | 0xff000000
+	lastPx := uint32(lastR8) | uint32(lastG8)<<8 | uint32(lastB8)<<16 | 0xff000000
 	s0Off := stops[0].offset
 	sLastOff := stops[nStops-1].offset
 	seg := 1
 	s1, s2 := &stops[0], &stops[1]
 	off1, off2, span := s1.offset, s2.offset, s2.offset-s1.offset
-	r1, g1, b1 := s1.rf, s1.gf, s1.bf
-	r2, g2, b2 := s2.rf, s2.gf, s2.bf
+	const inv256 = 1.0 / 256.0
+	r1, g1, b1 := s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+	r2, g2, b2 := s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 
 	// Axis-aligned fast path: toGrad.B == +0.0 and fx > 0 => py, dy, gy*dy, dy*dy are row-constant.
 	if math.Float64bits(aB) == 0 && x0 >= 0 {
@@ -1281,8 +1473,37 @@ func gradRadialFocalOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0
 		gydy := float64(gy * dy)
 		dydy := float64(dy * dy)
 		if nStops == 2 && s0Off == 0 && sLastOff == 1 {
-			for i, ma := range mask {
+			for i := 0; i < n; {
+				ma := mask[i]
 				if ma == 0 {
+					i++
+					for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+						i += 4
+					}
+					continue
+				}
+				if ma == 0xffff {
+					for ; i < n && mask[i] == 0xffff; i++ {
+						fx := float64(x0+i) + 0.5
+						px := (float64(fx*aA) + fyC) + aE
+						dx := px/r - fxp
+						gd := float64(gx*dx) + gydy
+						dd := float64(dx*dx) + dydy
+						t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
+						var outPx uint32
+						if dd < float64(epsilonF*t)*t || t >= 1 {
+							outPx = lastPx
+						} else if !(t > 0) {
+							outPx = firstPx
+						} else {
+							om := 1 - t
+							r8 := uint8(float64(r1*om) + float64(r2*t))
+							g8 := uint8(float64(g1*om) + float64(g2*t))
+							b8 := uint8(float64(b1*om) + float64(b2*t))
+							outPx = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+						}
+						binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], outPx)
+					}
 					continue
 				}
 				fx := float64(x0+i) + 0.5
@@ -1298,26 +1519,54 @@ func gradRadialFocalOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0
 					r8, g8, b8 = firstR8, firstG8, firstB8
 				} else {
 					om := 1 - t
-					r8 = uint8((float64(r1*om) + float64(r2*t)) / 256)
-					g8 = uint8((float64(g1*om) + float64(g2*t)) / 256)
-					b8 = uint8((float64(b1*om) + float64(b2*t)) / 256)
+					r8 = uint8(float64(r1*om) + float64(r2*t))
+					g8 = uint8(float64(g1*om) + float64(g2*t))
+					b8 = uint8(float64(b1*om) + float64(b2*t))
 				}
-				q := pix[4*i : 4*i+4 : 4*i+4]
-				if ma == 0xffff {
-					q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-					continue
-				}
-				m32 := uint32(ma)
-				a := 0xffff - m32
-				q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-				q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-				q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-				q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+				blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+				i++
 			}
 			return
 		}
-		for i, ma := range mask {
+		for i := 0; i < n; {
+			ma := mask[i]
 			if ma == 0 {
+				i++
+				for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+					i += 4
+				}
+				continue
+			}
+			if ma == 0xffff {
+				for ; i < n && mask[i] == 0xffff; i++ {
+					fx := float64(x0+i) + 0.5
+					px := (float64(fx*aA) + fyC) + aE
+					dx := px/r - fxp
+					gd := float64(gx*dx) + gydy
+					dd := float64(dx*dx) + dydy
+					t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
+					var outPx uint32
+					if dd < float64(epsilonF*t)*t || t >= 1 || t > sLastOff {
+						outPx = lastPx
+					} else if !(t > 0) || !(t > s0Off) {
+						outPx = firstPx
+					} else {
+						if !(t > off1) || t > off2 {
+							seg = findGradStop(stops, seg, t)
+							s1, s2 = &stops[seg-1], &stops[seg]
+							off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+							r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+							r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+						}
+						tp := (t - off1) / span
+						om := 1 - tp
+						r8 := uint8(float64(r1*om) + float64(r2*tp))
+						g8 := uint8(float64(g1*om) + float64(g2*tp))
+						b8 := uint8(float64(b1*om) + float64(b2*tp))
+						outPx = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+					}
+					binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], outPx)
+				}
 				continue
 			}
 			fx := float64(x0+i) + 0.5
@@ -1327,43 +1576,70 @@ func gradRadialFocalOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0
 			dd := float64(dx*dx) + dydy
 			t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
 			var r8, g8, b8 uint8
-			if dd < float64(epsilonF*t)*t || t >= 1 {
+			if dd < float64(epsilonF*t)*t || t >= 1 || t > sLastOff {
 				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else if !(t > 0) || !(t > s0Off) {
 				r8, g8, b8 = firstR8, firstG8, firstB8
-			} else if t > sLastOff {
-				r8, g8, b8 = lastR8, lastG8, lastB8
 			} else {
 				if !(t > off1) || t > off2 {
 					seg = findGradStop(stops, seg, t)
 					s1, s2 = &stops[seg-1], &stops[seg]
 					off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-					r1, g1, b1 = s1.rf, s1.gf, s1.bf
-					r2, g2, b2 = s2.rf, s2.gf, s2.bf
+					r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+					r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 				}
 				tp := (t - off1) / span
 				om := 1 - tp
-				r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-				g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-				b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
+				r8 = uint8(float64(r1*om) + float64(r2*tp))
+				g8 = uint8(float64(g1*om) + float64(g2*tp))
+				b8 = uint8(float64(b1*om) + float64(b2*tp))
 			}
-			q := pix[4*i : 4*i+4 : 4*i+4]
-			if ma == 0xffff {
-				q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-				continue
-			}
-			m32 := uint32(ma)
-			a := 0xffff - m32
-			q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-			q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-			q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-			q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+			blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+			i++
 		}
 		return
 	}
 
-	for i, ma := range mask {
+	for i := 0; i < n; {
+		ma := mask[i]
 		if ma == 0 {
+			i++
+			for i+4 <= n && mask[i]|mask[i+1]|mask[i+2]|mask[i+3] == 0 {
+				i += 4
+			}
+			continue
+		}
+		if ma == 0xffff {
+			for ; i < n && mask[i] == 0xffff; i++ {
+				fx := float64(x0+i) + 0.5
+				px := (float64(fx*aA) + fyC) + aE
+				py := (float64(fx*aB) + fyD) + aF
+				dx, dy := px/r-fxp, py/r-fyp
+				gd := float64(gx*dx) + float64(gy*dy)
+				dd := float64(dx*dx) + float64(dy*dy)
+				t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
+				var outPx uint32
+				if dd < float64(epsilonF*t)*t || t >= 1 || t > sLastOff {
+					outPx = lastPx
+				} else if !(t > 0) || !(t > s0Off) {
+					outPx = firstPx
+				} else {
+					if !(t > off1) || t > off2 {
+						seg = findGradStop(stops, seg, t)
+						s1, s2 = &stops[seg-1], &stops[seg]
+						off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
+						r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+						r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
+					}
+					tp := (t - off1) / span
+					om := 1 - tp
+					r8 := uint8(float64(r1*om) + float64(r2*tp))
+					g8 := uint8(float64(g1*om) + float64(g2*tp))
+					b8 := uint8(float64(b1*om) + float64(b2*tp))
+					outPx = uint32(r8) | uint32(g8)<<8 | uint32(b8)<<16 | 0xff000000
+				}
+				binary.LittleEndian.PutUint32(pix[4*i:4*i+4:4*i+4], outPx)
+			}
 			continue
 		}
 		fx := float64(x0+i) + 0.5
@@ -1374,37 +1650,26 @@ func gradRadialFocalOpaqueRowScalar(sp *GradSpan, pix []uint8, mask []uint16, x0
 		dd := float64(dx*dx) + float64(dy*dy)
 		t := (gd + math.Sqrt(float64(gd*gd)+float64(dd*den))) / den
 		var r8, g8, b8 uint8
-		if dd < float64(epsilonF*t)*t || t >= 1 {
+		if dd < float64(epsilonF*t)*t || t >= 1 || t > sLastOff {
 			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else if !(t > 0) || !(t > s0Off) {
 			r8, g8, b8 = firstR8, firstG8, firstB8
-		} else if t > sLastOff {
-			r8, g8, b8 = lastR8, lastG8, lastB8
 		} else {
 			if !(t > off1) || t > off2 {
 				seg = findGradStop(stops, seg, t)
 				s1, s2 = &stops[seg-1], &stops[seg]
 				off1, off2, span = s1.offset, s2.offset, s2.offset-s1.offset
-				r1, g1, b1 = s1.rf, s1.gf, s1.bf
-				r2, g2, b2 = s2.rf, s2.gf, s2.bf
+				r1, g1, b1 = s1.rf*inv256, s1.gf*inv256, s1.bf*inv256
+				r2, g2, b2 = s2.rf*inv256, s2.gf*inv256, s2.bf*inv256
 			}
 			tp := (t - off1) / span
 			om := 1 - tp
-			r8 = uint8((float64(r1*om) + float64(r2*tp)) / 256)
-			g8 = uint8((float64(g1*om) + float64(g2*tp)) / 256)
-			b8 = uint8((float64(b1*om) + float64(b2*tp)) / 256)
+			r8 = uint8(float64(r1*om) + float64(r2*tp))
+			g8 = uint8(float64(g1*om) + float64(g2*tp))
+			b8 = uint8(float64(b1*om) + float64(b2*tp))
 		}
-		q := pix[4*i : 4*i+4 : 4*i+4]
-		if ma == 0xffff {
-			q[0], q[1], q[2], q[3] = r8, g8, b8, 0xff
-			continue
-		}
-		m32 := uint32(ma)
-		a := 0xffff - m32
-		q[0] = uint8((uint32(q[0])*a + uint32(r8)*m32) / 255 >> 8)
-		q[1] = uint8((uint32(q[1])*a + uint32(g8)*m32) / 255 >> 8)
-		q[2] = uint8((uint32(q[2])*a + uint32(b8)*m32) / 255 >> 8)
-		q[3] = uint8((uint32(q[3])*a + 255*m32) / 255 >> 8)
+		blendGradOpaquePartial(pix[4*i:4*i+4:4*i+4], uint32(ma), r8, g8, b8)
+		i++
 	}
 }
 

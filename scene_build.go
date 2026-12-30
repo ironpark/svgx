@@ -23,6 +23,59 @@ type sceneBuilder struct {
 	sawText             bool
 	imageBudget         int   // pixels the document's images may still have
 	imageErr            error // of the first image that cannot be read
+
+	// Chunked parse-time arena slabs to avoid per-element heap allocations.
+	geomSlab  []geometry
+	patchSlab []stylePatch
+	classSlab []string
+	pathSlab  rasterx.Path
+}
+
+func slabAllocPtr[T any](slab *[]T, v T, chunk int) *T {
+	s := *slab
+	if len(s) == cap(s) {
+		s = make([]T, 0, chunk)
+	}
+	idx := len(s)
+	s = append(s, v)
+	*slab = s
+	return &s[idx]
+}
+
+func appendClassesSlab(slab *[]string, raw string) []string {
+	s := *slab
+	start := len(s)
+	n := len(raw)
+	i := 0
+	for i < n {
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\f') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		tokStart := i
+		for i < n && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\n' && raw[i] != '\r' && raw[i] != '\f' {
+			i++
+		}
+		if len(s) == cap(s) {
+			curLen := len(s) - start
+			newCap := min(max(cap(s)*2, 64), 4096)
+			if newCap < curLen+1 {
+				newCap = curLen*2 + 1
+			}
+			ns := make([]string, curLen, newCap)
+			copy(ns, s[start:])
+			start = 0
+			s = ns
+		}
+		s = append(s, raw[tokStart:i])
+	}
+	*slab = s
+	if len(s) == start {
+		return nil
+	}
+	return s[start:len(s):len(s)]
 }
 
 func newSceneBuilder(doc *Document) *sceneBuilder {
@@ -50,7 +103,10 @@ func (b *sceneBuilder) inDefs() bool {
 func (b *sceneBuilder) startElement(se xml.StartElement) svganim.ElemID {
 	tag := se.Name.Local
 	parent := b.currentElem()
-	attrs := slices.Clone(se.Attr)
+	var attrs []xml.Attr
+	if len(se.Attr) > 0 {
+		attrs = se.Attr
+	}
 	eid := b.appendElement(tag, attrs, parent, nil)
 	b.stack = append(b.stack, eid)
 	if tag == "defs" {
@@ -71,9 +127,7 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		case "id":
 			id = a.Value
 		case "class":
-			if f := strings.Fields(a.Value); len(f) > 0 {
-				classes = f
-			}
+			classes = appendClassesSlab(&b.classSlab, a.Value)
 		}
 	}
 
@@ -123,12 +177,11 @@ func (b *sceneBuilder) appendElement(tag string, attrs []xml.Attr, parent svgani
 		}
 		path = precompiledPath
 	} else {
-		geom, path = parseGeometry(tag, attrs, lc)
+		geom, path = parseGeometryInto(tag, attrs, lc, &b.pathSlab)
 	}
 	var geomPtr *geometry
 	if geom.kind != geomNone {
-		gp := geom
-		geomPtr = &gp
+		geomPtr = slabAllocPtr(&b.geomSlab, geom, 64)
 	}
 
 	eid := svganim.ElemID(len(b.sc.elems))
@@ -359,7 +412,7 @@ func (b *sceneBuilder) finish(animBuilder svganim.Builder) *scene {
 		if hasStyleRules && len(sc.elems[i].classes) > 1 {
 			sc.hasStaticSceneOnly = true
 		}
-		resolveElementStylePatch(sc, svganim.ElemID(i), b.fallbackClasses)
+		resolveElementStylePatchInto(sc, svganim.ElemID(i), b.fallbackClasses, &b.patchSlab)
 		sc.refitGeometry(svganim.ElemID(i))
 	}
 	sc.compileFilters()

@@ -190,6 +190,10 @@ func geomNeedsContext(attrs []xml.Attr) bool {
 // parseGeometry reads the shape tag and attrs describe, its relative lengths
 // measured by lc, and compiles its path.
 func parseGeometry(tag string, attrs []xml.Attr, lc lengthCtx) (geometry, rasterx.Path) {
+	return parseGeometryInto(tag, attrs, lc, nil)
+}
+
+func parseGeometryInto(tag string, attrs []xml.Attr, lc lengthCtx, pathSlab *rasterx.Path) (geometry, rasterx.Path) {
 	var g geometry
 	var err error
 	switch tag {
@@ -378,6 +382,19 @@ func parseGeometry(tag string, attrs []xml.Attr, lc lengthCtx) (geometry, raster
 		if n := len(g.points); n >= 4 {
 			initCap = (n/2)*3 + 1
 		}
+	}
+	if pathSlab != nil {
+		s := *pathSlab
+		if cap(s)-len(s) < initCap {
+			s = make(rasterx.Path, 0, max(initCap, 1024))
+		}
+		start := len(s)
+		g.buildInto(&s)
+		*pathSlab = s
+		if len(s) == start {
+			return g, nil
+		}
+		return g, s[start:len(s):len(s)]
 	}
 	p := make(rasterx.Path, 0, initCap)
 	g.buildInto(&p)

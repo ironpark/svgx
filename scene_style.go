@@ -178,8 +178,32 @@ func (p *stylePatch) ensureExtra() *stylePatchExtra {
 }
 
 func resolveElementStylePatch(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl) {
-	if sp := resolveElementStylePatchWithVars(sc, eid, fallbackClasses, nil, nil); sp != nil {
-		sc.elems[eid].spec = sp
+	resolveElementStylePatchInto(sc, eid, fallbackClasses, nil)
+}
+
+func resolveElementStylePatchInto(sc *scene, eid svganim.ElemID, fallbackClasses map[string][]svganim.Decl, slab *[]stylePatch) {
+	lc := styleCtx{lengthCtx: sc.lens[eid], parentEm: 16}
+	if parent := sc.elems[eid].parent; parent >= 0 {
+		lc.parentEm = sc.lens[parent].em
+	}
+	lc.em = lc.parentEm
+	p := cascadeStyle(sc, eid, &lc, fallbackClasses, nil, nil)
+	if p.bits&pbFontSize != 0 && p.extra.fontSize != lc.em {
+		lc.em = p.extra.fontSize
+		if p.bits&pbUsesEm != 0 {
+			// Lengths in em are of the size that has just been found.
+			p = cascadeStyle(sc, eid, &lc, fallbackClasses, nil, nil)
+		}
+	}
+	sc.lens[eid].em = lc.em
+	p.bits &^= pbUsesEm
+	if p.bits != 0 {
+		if slab != nil {
+			sc.elems[eid].spec = slabAllocPtr(slab, p, 64)
+		} else {
+			cp := p
+			sc.elems[eid].spec = &cp
+		}
 	}
 }
 

@@ -125,6 +125,35 @@ type attrBucket struct {
 	other     []selectorRef
 }
 
+type refNode struct {
+	ruleIdx int32
+	selIdx  int32
+	next    int32 // 1-based index into stylesheetImpl.refNodes, 0 = end
+}
+
+type cssArena struct {
+	sels    []cssSelector
+	parts   []selectorPart
+	decls   []Decl
+	classes []string
+}
+
+func slabAppend[T any](slab *[]T, start *int, v T) {
+	s := *slab
+	if len(s) == cap(s) {
+		curLen := len(s) - *start
+		newCap := min(max(cap(s)*2, 64), 4096)
+		if newCap < curLen+1 {
+			newCap = curLen*2 + 1
+		}
+		ns := make([]T, curLen, newCap)
+		copy(ns, s[*start:])
+		*start = 0
+		s = ns
+	}
+	*slab = append(s, v)
+}
+
 type stylesheetImpl struct {
 	rules       []cssRule
 	keyframes   map[string]*cssKeyframesRule
@@ -135,10 +164,13 @@ type stylesheetImpl struct {
 	layer       int32 // that being parsed
 	positions   []siblingPos
 
+	arena cssArena
+
 	indexed   bool
-	byID      map[string][]selectorRef
-	byClass   map[string][]selectorRef
-	byTag     map[string][]selectorRef
+	refNodes  []refNode
+	byID      map[string]int32
+	byClass   map[string]int32
+	byTag     map[string]int32
 	byAttr    []attrBucket
 	universal []selectorRef
 
@@ -366,12 +398,12 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 			i = n
 		}
 
-		sels, selDiags := parseSelectorList(selText)
+		sels, selDiags := parseSelectorListInto(selText, &ss.arena)
 		*diags = append(*diags, selDiags...)
 		if len(sels) == 0 {
 			continue
 		}
-		decls := parseDeclarations(body)
+		decls := parseDeclarationsInto(body, &ss.arena)
 		if len(decls) == 0 {
 			continue
 		}
@@ -620,15 +652,23 @@ func parseKeyframeSelectors(selText string) []float64 {
 // parseDeclarations parses a CSS declaration list (body of a rule or inline style="...").
 // Respects comments, strings, and parentheses (e.g. url(...), cubic-bezier(...)).
 func parseDeclarations(body string) []Decl {
+	return parseDeclarationsInto(body, nil)
+}
+
+func parseDeclarationsInto(body string, a *cssArena) []Decl {
 	if strings.Contains(body, "/*") {
 		body = stripCSSComments(body)
 	}
 	var decls []Decl
+	var start int
+	if a != nil {
+		start = len(a.decls)
+	}
 	n := len(body)
 	i := 0
 	for i < n {
 		// Split on top-level ';'
-		start := i
+		s0 := i
 		paren := 0
 		for i < n {
 			c := body[i]
@@ -645,7 +685,7 @@ func parseDeclarations(body string) []Decl {
 			}
 			i++
 		}
-		chunk := strings.TrimSpace(body[start:i])
+		chunk := strings.TrimSpace(body[s0:i])
 		if i < n && body[i] == ';' {
 			i++
 		}
@@ -672,7 +712,7 @@ func parseDeclarations(body string) []Decl {
 		rawName := strings.TrimSpace(chunk[:colon])
 		name := rawName
 		if !strings.HasPrefix(name, "--") {
-			name = strings.ToLower(name)
+			name = asciiLowerString(name)
 		}
 		val := strings.TrimSpace(chunk[colon+1:])
 		if name == "" || val == "" {
@@ -682,11 +722,22 @@ func parseDeclarations(body string) []Decl {
 		if val == "" {
 			continue
 		}
-		decls = append(decls, Decl{
+		d := Decl{
 			Name:      name,
 			Value:     val,
 			Important: important,
-		})
+		}
+		if a != nil {
+			slabAppend(&a.decls, &start, d)
+		} else {
+			decls = append(decls, d)
+		}
+	}
+	if a != nil {
+		if len(a.decls) == start {
+			return nil
+		}
+		return a.decls[start:len(a.decls):len(a.decls)]
 	}
 	return decls
 }
@@ -706,20 +757,44 @@ func stripImportant(val string) (string, bool) {
 
 // parseSelectorList parses comma-separated selectors, skipping unsupported ones leniently.
 func parseSelectorList(raw string) ([]cssSelector, []Diag) {
-	parts := splitTopLevelComma(raw)
+	return parseSelectorListInto(raw, nil)
+}
+
+func parseSelectorListInto(raw string, a *cssArena) ([]cssSelector, []Diag) {
 	var out []cssSelector
 	var diags []Diag
-	for _, p := range parts {
+	var start int
+	if a != nil {
+		start = len(a.sels)
+	}
+	addOne := func(p string) {
 		p = strings.TrimSpace(p)
 		if p == "" {
-			continue
+			return
 		}
-		sel, ok := parseSingleSelector(p)
+		sel, ok := parseSingleSelectorInto(p, a)
 		if !ok {
 			diags = append(diags, Diag{Elem: -1, Message: "unsupported CSS selector: " + p})
-			continue
+			return
 		}
-		out = append(out, sel)
+		if a != nil {
+			slabAppend(&a.sels, &start, sel)
+		} else {
+			out = append(out, sel)
+		}
+	}
+	if strings.IndexByte(raw, ',') < 0 {
+		addOne(raw)
+	} else {
+		for _, p := range splitTopLevelComma(raw) {
+			addOne(p)
+		}
+	}
+	if a != nil {
+		if len(a.sels) == start {
+			return nil, diags
+		}
+		return a.sels[start:len(a.sels):len(a.sels)], diags
 	}
 	return out, diags
 }
@@ -765,13 +840,22 @@ func splitTopLevelComma(s string) []string {
 }
 
 func parseSingleSelector(raw string) (cssSelector, bool) {
+	return parseSingleSelectorInto(raw, nil)
+}
+
+func parseSingleSelectorInto(raw string, a *cssArena) (cssSelector, bool) {
 	var parts []selectorPart
+	var partStart int
+	if a != nil {
+		partStart = len(a.parts)
+	}
 	var spec specificity
 
 	i := 0
 	n := len(raw)
 	nextComb := combNone
 	sibling := false
+	partCount := 0
 
 	for i < n {
 		// Skip whitespace and check for combinators.
@@ -784,7 +868,10 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 			break
 		}
 		if raw[i] == '>' || raw[i] == '+' || raw[i] == '~' {
-			if len(parts) == 0 {
+			if partCount == 0 {
+				if a != nil {
+					a.parts = a.parts[:partStart]
+				}
 				return cssSelector{}, false
 			}
 			switch raw[i] {
@@ -801,18 +888,27 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 				i++
 			}
 			if i >= n {
+				if a != nil {
+					a.parts = a.parts[:partStart]
+				}
 				return cssSelector{}, false
 			}
-		} else if len(parts) > 0 && nextComb == combNone {
+		} else if partCount > 0 && nextComb == combNone {
 			if !sawSpace {
+				if a != nil {
+					a.parts = a.parts[:partStart]
+				}
 				return cssSelector{}, false
 			}
 			nextComb = combDescendant
 		}
 
 		// Parse one compound selector: optional (tag | *) followed by any number of (.class | #id | [attr...]).
-		comp, consumed, ok := parseCompoundSelector(raw[i:], 0)
+		comp, consumed, ok := parseCompoundSelectorInto(raw[i:], 0, a)
 		if !ok || consumed == 0 || comp.never() {
+			if a != nil {
+				a.parts = a.parts[:partStart]
+			}
 			return cssSelector{}, false
 		}
 		i += consumed
@@ -821,21 +917,50 @@ func parseSingleSelector(raw string) (cssSelector, bool) {
 		spec.id += cs.id
 		spec.class += cs.class
 		spec.typ += cs.typ
-		parts = append(parts, selectorPart{comb: nextComb, comp: comp})
+		sp := selectorPart{comb: nextComb, comp: comp}
+		if a != nil {
+			slabAppend(&a.parts, &partStart, sp)
+		} else {
+			parts = append(parts, sp)
+		}
+		partCount++
 		nextComb = combNone
 	}
 
-	if len(parts) == 0 || nextComb != combNone {
+	if partCount == 0 || nextComb != combNone {
+		if a != nil {
+			a.parts = a.parts[:partStart]
+		}
 		return cssSelector{}, false
 	}
-	if sibling && len(parts) > 64 {
+	if sibling && partCount > 64 {
+		if a != nil {
+			a.parts = a.parts[:partStart]
+		}
 		return cssSelector{}, false
+	}
+	if a != nil {
+		parts = a.parts[partStart:len(a.parts):len(a.parts)]
 	}
 	return cssSelector{parts: parts, spec: spec, sibling: sibling}, true
 }
 
 func parseCompoundSelector(s string, depth int) (compoundSelector, int, bool) {
+	return parseCompoundSelectorInto(s, depth, nil)
+}
+
+func parseCompoundSelectorInto(s string, depth int, a *cssArena) (compoundSelector, int, bool) {
 	var comp compoundSelector
+	var clsStart int
+	clsCount := 0
+	if a != nil {
+		clsStart = len(a.classes)
+	}
+	rollback := func() {
+		if a != nil && clsCount > 0 {
+			a.classes = a.classes[:clsStart]
+		}
+	}
 	i := 0
 	n := len(s)
 
@@ -859,25 +984,34 @@ func parseCompoundSelector(s string, depth int) (compoundSelector, int, bool) {
 			i++
 			cls, nextI, ok := parseSelectorName(s, i)
 			if !ok {
+				rollback()
 				return compoundSelector{}, 0, false
 			}
 			i = nextI
-			comp.classes = append(comp.classes, cls)
+			if a != nil {
+				slabAppend(&a.classes, &clsStart, cls)
+			} else {
+				comp.classes = append(comp.classes, cls)
+			}
+			clsCount++
 		case '#':
 			i++
 			id, nextI, ok := parseSelectorName(s, i)
 			if !ok {
+				rollback()
 				return compoundSelector{}, 0, false
 			}
 			i = nextI
 			// If multiple #id in same compound, fail if they conflict; otherwise keep.
 			if comp.id != "" && comp.id != id {
+				rollback()
 				return compoundSelector{}, 0, false
 			}
 			comp.id = id
 		case '[':
 			attr, consumed, ok := parseAttrSelector(s[i:])
 			if !ok || consumed == 0 {
+				rollback()
 				return compoundSelector{}, 0, false
 			}
 			i += consumed
@@ -891,6 +1025,7 @@ func parseCompoundSelector(s string, depth int) (compoundSelector, int, bool) {
 			}
 			p, spec, nextI, ok := parsePseudo(s, i, depth)
 			if !ok {
+				rollback()
 				return compoundSelector{}, 0, false
 			}
 			i = nextI
@@ -899,10 +1034,14 @@ func parseCompoundSelector(s string, depth int) (compoundSelector, int, bool) {
 			comp.pseudoSpec.class += spec.class
 			comp.pseudoSpec.typ += spec.typ
 		default:
+			rollback()
 			return compoundSelector{}, 0, false
 		}
 	}
 
+	if a != nil && clsCount > 0 {
+		comp.classes = a.classes[clsStart:len(a.classes):len(a.classes)]
+	}
 	if !comp.universal && !comp.root && comp.tag == "" && comp.id == "" && len(comp.classes) == 0 && len(comp.attrs) == 0 && len(comp.pseudos) == 0 {
 		return compoundSelector{}, 0, false
 	}

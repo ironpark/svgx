@@ -138,6 +138,32 @@ func parseBraceAwareClasses(data string) (map[string][]svganim.Decl, bool) {
 			i++
 		}
 
+		// Check whether any selector is a pure single ".class" before parsing
+		// declarations; complex selectors never populate the fallback map.
+		var simpleClasses [4]string
+		nSimple := 0
+		var extraClasses []string
+		for sel := range strings.SplitSeq(selStr, ",") {
+			sel = strings.TrimSpace(sel)
+			if sel == "" {
+				continue
+			}
+			if strings.HasPrefix(sel, ".") && !strings.ContainsAny(sel[1:], " .#>:+~[()") {
+				cls := sel[1:]
+				if nSimple < len(simpleClasses) {
+					simpleClasses[nSimple] = cls
+					nSimple++
+				} else {
+					extraClasses = append(extraClasses, cls)
+				}
+			} else {
+				hasAdvanced = true
+			}
+		}
+		if nSimple == 0 {
+			continue
+		}
+
 		var decls []svganim.Decl
 		for rawDecl := range strings.SplitSeq(bodyStr, ";") {
 			rawDecl = strings.TrimSpace(rawDecl)
@@ -159,18 +185,12 @@ func parseBraceAwareClasses(data string) (map[string][]svganim.Decl, bool) {
 			continue
 		}
 
-		for sel := range strings.SplitSeq(selStr, ",") {
-			sel = strings.TrimSpace(sel)
-			if sel == "" {
-				continue
-			}
-			// Only match pure single ".class" selectors in the fallback map.
-			if strings.HasPrefix(sel, ".") && !strings.ContainsAny(sel[1:], " .#>:+~[()") {
-				cls := sel[1:]
-				res[cls] = append(res[cls], decls...)
-			} else {
-				hasAdvanced = true
-			}
+		for j := range nSimple {
+			cls := simpleClasses[j]
+			res[cls] = append(res[cls], decls...)
+		}
+		for _, cls := range extraClasses {
+			res[cls] = append(res[cls], decls...)
 		}
 	}
 	return res, hasAdvanced

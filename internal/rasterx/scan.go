@@ -311,14 +311,18 @@ func (s *ScannerGV) drawAlpha(dst *image.Alpha) {
 func blendOne(q []uint8, ma uint32, c color.RGBA64) {
 	sr, sg, sb, sa := uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
 	if ma == 0xffff && sa == 0xffff {
-		q[0], q[1], q[2], q[3] = uint8(sr>>8), uint8(sg>>8), uint8(sb>>8), 0xff
+		px := uint32(uint8(sr>>8)) | uint32(uint8(sg>>8))<<8 | uint32(uint8(sb>>8))<<16 | 0xff000000
+		q[0], q[1], q[2], q[3] = uint8(px), uint8(px>>8), uint8(px>>16), 0xff
 		return
 	}
 	a := 0xffff - (sa * ma / 0xffff)
-	q[0] = uint8(uint16((uint32(q[0])*0x101*a+sr*ma)/0xffff) >> 8)
-	q[1] = uint8(uint16((uint32(q[1])*0x101*a+sg*ma)/0xffff) >> 8)
-	q[2] = uint8(uint16((uint32(q[2])*0x101*a+sb*ma)/0xffff) >> 8)
-	q[3] = uint8(uint16((uint32(q[3])*0x101*a+sa*ma)/0xffff) >> 8)
+	a257 := a * 0x101
+	dp := uint32(q[0]) | uint32(q[1])<<8 | uint32(q[2])<<16 | uint32(q[3])<<24
+	r := uint32(uint16(((dp&0xff)*a257+sr*ma)/0xffff) >> 8)
+	g := uint32(uint16((((dp>>8)&0xff)*a257+sg*ma)/0xffff) >> 8)
+	b := uint32(uint16((((dp>>16)&0xff)*a257+sb*ma)/0xffff) >> 8)
+	al := uint32(uint16(((dp>>24)*a257+sa*ma)/0xffff) >> 8)
+	q[0], q[1], q[2], q[3] = uint8(r), uint8(g), uint8(b), uint8(al)
 }
 
 // blend draws c through the mask's alphas over the pixels p, four bytes
@@ -347,7 +351,8 @@ func (s *ScannerGV) Release() {
 		// 256K float32 cells = 1 MiB (covers up to ~512x512 full-target paths).
 		maxRetainedCells  = 256 * 1024
 		maxRetainedAlphas = 8192
-		maxRetainedPts    = 4096
+		// 32K pathPoints = 384 KiB (avoids per-frame growth on long stroked polylines).
+		maxRetainedPts = 32 * 1024
 	)
 	if cap(s.z.cells) > maxRetainedCells {
 		s.z.cells = nil
