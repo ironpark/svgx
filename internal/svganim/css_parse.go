@@ -129,6 +129,7 @@ type stylesheetImpl struct {
 	rules       []cssRule
 	keyframes   map[string]*cssKeyframesRule
 	mediaBlocks []mediaBlock
+	media       MediaEnv
 	nextOrder   int
 	layers      cssLayers
 	layer       int32 // that being parsed
@@ -145,9 +146,10 @@ type stylesheetImpl struct {
 	elemVars       []map[string]string
 }
 
-func newStylesheetImpl() *stylesheetImpl {
+func newStylesheetImpl(env MediaEnv) *stylesheetImpl {
 	return &stylesheetImpl{
 		keyframes: make(map[string]*cssKeyframesRule),
+		media:     env,
 	}
 }
 
@@ -318,7 +320,7 @@ func (ss *stylesheetImpl) parseStrippedCSSInto(src string, rulesDst *[]cssRule, 
 					kfDst[kf.name] = kf
 				}
 			case "media":
-				if depth >= maxCSSNestingDepth || MediaMatches(prelude) {
+				if depth >= maxCSSNestingDepth || MediaMatchesEnv(prelude, ss.media) {
 					nested()
 				} else if kind, val, ok := parseStoredMediaQuery(prelude); ok {
 					mb := mediaBlock{
@@ -1497,6 +1499,10 @@ func parseAnimationShorthandItem(item string) animShorthandItem {
 }
 
 func isCSSTimeToken(low string) bool {
+	if isCSSMathFunc(low) {
+		_, err := parseCSSTime(low)
+		return err == nil
+	}
 	if strings.HasSuffix(low, "ms") {
 		v, err := strconv.ParseFloat(low[:len(low)-2], 64)
 		return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
@@ -1534,6 +1540,10 @@ func isTimingFuncToken(low string) bool {
 }
 
 func isNonNegNumber(s string) bool {
+	if isCSSMathFunc(s) {
+		v, err := parseCSSNumber(s)
+		return err == nil && v >= 0
+	}
 	v, err := strconv.ParseFloat(s, 64)
 	return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }

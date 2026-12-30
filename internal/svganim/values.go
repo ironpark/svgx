@@ -502,8 +502,8 @@ func parseValueImpl(p PropID, raw string, syn Syntax) (Value, error) {
 		return Value{Kind: ValNumber, Num: v, Raw: s}, nil
 
 	case PropStrokeMiterlimit:
-		v, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		v, err := parseCSSNumber(s)
+		if err != nil {
 			return Value{}, errors.New("invalid stroke-miterlimit: " + s)
 		}
 		return Value{Kind: ValNumber, Num: v, Raw: s}, nil
@@ -711,7 +711,38 @@ func parsePaintValue(s string) (Value, error) {
 	return v, nil
 }
 
+func parseCSSNumber(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil || v.dim != dimNumber {
+			return 0, errors.New("invalid CSS number: " + s)
+		}
+		return v.val, nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, errors.New("invalid number: " + s)
+	}
+	return v, nil
+}
+
 func parseOpacity(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil {
+			return 0, errors.New("invalid opacity: " + s)
+		}
+		switch v.dim {
+		case dimNumber:
+			return v.val, nil
+		case dimPct:
+			return v.val / 100.0, nil
+		default:
+			return 0, errors.New("invalid opacity: " + s)
+		}
+	}
 	if before, ok := strings.CutSuffix(s, "%"); ok {
 		v, err := strconv.ParseFloat(strings.TrimSpace(before), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -738,6 +769,26 @@ func parseLength(s string) (float64, UnitKind, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, UnitNone, errors.New("empty length")
+	}
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil {
+			return 0, UnitNone, err
+		}
+		switch v.dim {
+		case dimPx:
+			return v.val, UnitPx, nil
+		case dimPct:
+			return v.val, UnitPct, nil
+		case dimEm:
+			return v.val, UnitEm, nil
+		case dimRem:
+			return v.val, UnitRem, nil
+		case dimNumber:
+			return v.val, UnitNone, nil
+		default:
+			return 0, UnitNone, errors.New("invalid length: " + s)
+		}
 	}
 	low := strings.ToLower(s)
 	var numStr string
@@ -771,7 +822,7 @@ func parseDasharray(s string) (Value, error) {
 	if low == "none" || low == "inherit" {
 		return Value{Kind: ValKeyword, Keyword: low, Raw: s}, nil
 	}
-	parts := splitSpaceOrComma(s)
+	parts := splitSpaceOrCommaTopLevel(s)
 	if len(parts) == 0 {
 		return Value{Kind: ValKeyword, Keyword: "none", Raw: s}, nil
 	}
@@ -810,7 +861,7 @@ func parsePoints(s string) (Value, error) {
 }
 
 func parseTransformOrigin(s string) (Value, error) {
-	fields := strings.Fields(s)
+	fields := tokenizeCSSValues(s)
 	if len(fields) == 0 || len(fields) > 3 {
 		return Value{}, errors.New("invalid transform-origin: " + s)
 	}
@@ -881,6 +932,23 @@ func parseTransformOrigin(s string) (Value, error) {
 
 func parseAngle(s string, allowUnitless bool) (float64, UnitKind, error) {
 	s = strings.TrimSpace(s)
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil {
+			return 0, UnitNone, err
+		}
+		switch v.dim {
+		case dimDeg:
+			return v.val, UnitDeg, nil
+		case dimNumber:
+			if allowUnitless {
+				return v.val, UnitDeg, nil
+			}
+			return 0, UnitNone, errors.New("angle requires unit in CSS: " + s)
+		default:
+			return 0, UnitNone, errors.New("invalid angle: " + s)
+		}
+	}
 	low := strings.ToLower(s)
 	var numStr string
 	var unit UnitKind
@@ -1005,12 +1073,64 @@ func parseTransformList(raw string, syn Syntax) (Value, error) {
 	return Value{Kind: ValTransformList, Xf: fns, Raw: s}, nil
 }
 
+func hasTopLevelSpace(s string) bool {
+	depth := 0
+	for i := range len(s) {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ' ', '\t', '\n', '\r', '\f':
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitSpaceOrCommaTopLevel(s string) []string {
+	if !strings.ContainsRune(s, '(') {
+		return splitSpaceOrComma(s)
+	}
+	var out []string
+	depth := 0
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		sep := i == len(s)
+		if !sep {
+			switch s[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			case ',', ' ', '\t', '\n', '\r', '\f':
+				sep = depth == 0
+			}
+		}
+		if !sep {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			out = append(out, s[start:i])
+			start = -1
+		}
+	}
+	return out
+}
+
 func splitTransformArgs(argStr string, syn Syntax) ([]string, error) {
 	if argStr == "" {
 		return nil, errors.New("empty transform arguments")
 	}
 	if syn == SyntaxCSS {
-		parts := strings.Split(argStr, ",")
+		parts := splitTopLevelComma(argStr)
 		out := make([]string, 0, len(parts))
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
@@ -1018,14 +1138,14 @@ func splitTransformArgs(argStr string, syn Syntax) ([]string, error) {
 				return nil, errors.New("empty argument in CSS transform")
 			}
 			// Reject whitespace-separated multiple arguments without commas in CSS.
-			if strings.ContainsAny(p, " \t\n\r") {
+			if hasTopLevelSpace(p) {
 				return nil, errors.New("CSS transform arguments must be comma-separated")
 			}
 			out = append(out, p)
 		}
 		return out, nil
 	}
-	return splitSpaceOrComma(argStr), nil
+	return splitSpaceOrCommaTopLevel(argStr), nil
 }
 
 func parseTransformFn(name, argStr string, syn Syntax) (TransformFn, error) {
@@ -1265,8 +1385,8 @@ func parseTransformFn(name, argStr string, syn Syntax) (TransformFn, error) {
 		}
 		var a [6]float64
 		for i, s := range args {
-			v, err := strconv.ParseFloat(s, 64)
-			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			v, err := parseCSSNumber(s)
+			if err != nil {
 				return TransformFn{}, errors.New("invalid matrix argument: " + s)
 			}
 			a[i] = v
@@ -1280,6 +1400,21 @@ func parseTransformFn(name, argStr string, syn Syntax) (TransformFn, error) {
 }
 
 func parseScaleNum(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil {
+			return 0, errors.New("invalid scale factor: " + s)
+		}
+		switch v.dim {
+		case dimNumber:
+			return v.val, nil
+		case dimPct:
+			return v.val / 100.0, nil
+		default:
+			return 0, errors.New("invalid scale factor: " + s)
+		}
+	}
 	if before, ok := strings.CutSuffix(s, "%"); ok {
 		v, err := strconv.ParseFloat(strings.TrimSpace(before), 64)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {

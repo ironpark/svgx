@@ -22,6 +22,23 @@ func TestMediaMatches(t *testing.T) {
 			t.Errorf("MediaMatches(%q) = %t", q, got)
 		}
 	}
+	for q, want := range map[string]bool{
+		"(prefers-color-scheme: dark)":                              true,
+		"(prefers-color-scheme: light)":                             false,
+		"not (prefers-color-scheme: light)":                         true,
+		"not (prefers-color-scheme: dark)":                          false,
+		"screen and (prefers-color-scheme: dark)":                   true,
+		"(prefers-color-scheme)":                                    true,
+		"(prefers-reduced-motion: reduce)":                          true,
+		"(prefers-reduced-motion)":                                  true,
+		"(prefers-reduced-motion: no-preference)":                   false,
+		"(prefers-color-scheme: dark) and (prefers-reduced-motion)": true,
+		"(prefers-color-scheme: light) or (prefers-reduced-motion)": true,
+	} {
+		if got := MediaMatchesEnv(q, MediaEnv{DarkColorScheme: true, ReducedMotion: true}); got != want {
+			t.Errorf("MediaMatchesEnv(%q, dark+reduce) = %t, want %t", q, got, want)
+		}
+	}
 }
 
 func TestParseNth(t *testing.T) {

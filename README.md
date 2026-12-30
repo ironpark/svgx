@@ -83,6 +83,8 @@ Set `DrawOptions.Static` to draw the document's base rendering with its animatio
 doc, err := svgx.ParseWithOptions(r, &svgx.ParseOptions{
 	MaxNestingDepth:     64,
 	MaxExpandedElements: 4096,
+	ColorScheme:         svgx.ColorSchemeDark,
+	ReducedMotion:       false,
 })
 ```
 

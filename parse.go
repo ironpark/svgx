@@ -21,11 +21,11 @@ import (
 // the scene takes ready made, the gradients and the viewBox, and refuses the
 // document for what it cannot draw: an element it does not know where one is
 // drawn, or a style value it cannot read anywhere.
-func parseDocument(stream io.Reader, lim limits) (*Document, error) {
+func parseDocument(stream io.Reader, lim limits, media svganim.MediaEnv) (*Document, error) {
 	doc := &Document{static: new(staticCache), limits: lim, grads: make(map[string]*rasterx.Gradient)}
 	p := &parser{doc: doc}
 	sb := newSceneBuilder(doc)
-	animBuilder := svganim.NewBuilder()
+	animBuilder := svganim.NewBuilderWithMedia(media)
 	var smilDepth int
 	var textDepth int
 	var cssText strings.Builder
@@ -126,7 +126,7 @@ func parseDocument(stream io.Reader, lim limits) (*Document, error) {
 						t = strings.ToLower(strings.TrimSpace(t))
 						styled = styled && (t == "" || t == "text/css")
 					case "media":
-						styled = styled && svganim.MediaMatches(a.Value)
+						styled = styled && svganim.MediaMatchesEnv(a.Value, media)
 					}
 				}
 			case "text":

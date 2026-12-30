@@ -165,11 +165,18 @@ func parseSMILClock(raw string) (float64, error) {
 	return sign * v * mult, nil
 }
 
-// parseCSSTime parses a CSS <time> value (s, ms, or unitless 0) into seconds.
+// parseCSSTime parses a CSS <time> value (s, ms, unitless 0, or CSS math function) into seconds.
 func parseCSSTime(raw string) (float64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, errors.New("empty CSS time")
+	}
+	if isCSSMathFunc(s) {
+		v, err := evalCSSMath(s)
+		if err != nil || v.dim != dimSec {
+			return 0, errors.New("invalid CSS time: " + raw)
+		}
+		return v.val, nil
 	}
 	low := strings.ToLower(s)
 	switch {

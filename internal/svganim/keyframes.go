@@ -6,17 +6,17 @@ package svganim
 import (
 	"encoding/xml"
 	"math"
-	"strconv"
 	"strings"
 )
 
 type builderImpl struct {
 	smil   []rawSMILElem
 	styles []string
+	media  MediaEnv
 }
 
-func newBuilderImpl() Builder {
-	return &builderImpl{}
+func newBuilderImpl(env MediaEnv) Builder {
+	return &builderImpl{media: env}
 }
 
 func (b *builderImpl) SMILElement(se xml.StartElement, parent ElemID, inDefs bool) {
@@ -41,7 +41,7 @@ func (b *builderImpl) Compile(sv SceneView) (*AnimSet, *Stylesheet, []Diag) {
 	var diags []Diag
 
 	// 1. Parse CSS stylesheets.
-	ssImpl := newStylesheetImpl()
+	ssImpl := newStylesheetImpl(b.media)
 	for _, text := range b.styles {
 		ssImpl.parseCSSInto(text, &ssImpl.rules, ssImpl.keyframes, &diags)
 	}
@@ -253,8 +253,8 @@ func compileCSSAnimsForElem(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView,
 		if iterStr == "infinite" {
 			repeatCount = math.Inf(1)
 		} else {
-			rc, err := strconv.ParseFloat(iterStr, 64)
-			if err != nil || math.IsNaN(rc) || math.IsInf(rc, 0) || rc < 0 {
+			rc, err := parseCSSNumber(iterStr)
+			if err != nil || rc < 0 {
 				diags = append(diags, Diag{Elem: e, Message: "invalid animation-iteration-count: " + iterStr})
 				continue
 			}

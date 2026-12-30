@@ -392,9 +392,23 @@ func PropByName(name string) PropID {
 	return propByNameImpl(name)
 }
 
-// NewBuilder creates a new Builder for parsing SMIL elements and CSS stylesheets.
+// MediaEnv configures CSS media feature values evaluated during stylesheet parsing.
+// The zero value represents a light color scheme and no-preference reduced motion.
+type MediaEnv struct {
+	DarkColorScheme bool
+	ReducedMotion   bool
+}
+
+// NewBuilder creates a new Builder for parsing SMIL elements and CSS stylesheets
+// using the default MediaEnv (light color scheme, no-preference reduced motion).
 func NewBuilder() Builder {
-	return newBuilderImpl()
+	return newBuilderImpl(MediaEnv{})
+}
+
+// NewBuilderWithMedia creates a new Builder that evaluates CSS @media queries
+// against env.
+func NewBuilderWithMedia(env MediaEnv) Builder {
+	return newBuilderImpl(env)
 }
 
 // ParseValue parses a raw SVG attribute or CSS declaration string for property p.

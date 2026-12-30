@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
+	"github.com/ironpark/svgx/internal/svganim"
 )
 
 const (
@@ -54,6 +55,18 @@ func defaultLimits() limits {
 	return limits{depth: DefaultMaxNestingDepth, expanded: DefaultMaxExpandedElements}
 }
 
+// ColorScheme selects the CSS prefers-color-scheme media feature value used
+// when evaluating @media rules and <style media="..."> attributes.
+// The zero value (ColorSchemeLight) matches (prefers-color-scheme: light).
+type ColorScheme uint8
+
+const (
+	// ColorSchemeLight matches (prefers-color-scheme: light).
+	ColorSchemeLight ColorScheme = iota
+	// ColorSchemeDark matches (prefers-color-scheme: dark).
+	ColorSchemeDark
+)
+
 // ParseOptions configures ParseWithOptions. The zero value is what Parse uses.
 type ParseOptions struct {
 	// MaxNestingDepth bounds element nesting and <use>/<clipPath>/<mask>/<marker>
@@ -68,6 +81,24 @@ type ParseOptions struct {
 	// loading) for rendering <text> and <tspan> elements. A nil Fonts uses the
 	// embedded Go fonts plus OS fallback fonts.
 	Fonts *FontSet
+	// ColorScheme selects the CSS prefers-color-scheme media feature used when
+	// evaluating @media rules and <style media="..."> attributes. Zero means
+	// ColorSchemeLight.
+	ColorScheme ColorScheme
+	// ReducedMotion selects (prefers-reduced-motion: reduce) instead of
+	// (prefers-reduced-motion: no-preference) when evaluating CSS @media rules
+	// and <style media="..."> attributes.
+	ReducedMotion bool
+}
+
+func (o *ParseOptions) media() svganim.MediaEnv {
+	if o == nil {
+		return svganim.MediaEnv{}
+	}
+	return svganim.MediaEnv{
+		DarkColorScheme: o.ColorScheme == ColorSchemeDark,
+		ReducedMotion:   o.ReducedMotion,
+	}
 }
 
 func (o *ParseOptions) limits() limits {
@@ -115,7 +146,7 @@ func Parse(r io.Reader) (*Document, error) {
 
 // ParseWithOptions is Parse with opts; a nil opts is the same as Parse.
 func ParseWithOptions(r io.Reader, opts *ParseOptions) (*Document, error) {
-	d, err := parseDocument(r, opts.limits())
+	d, err := parseDocument(r, opts.limits(), opts.media())
 	if err != nil {
 		return nil, wrapErr(err)
 	}

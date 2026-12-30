@@ -528,9 +528,15 @@ func condition(s string, test func(string) tri, depth int) tri {
 // this draws: on a screen, light, and with motion. Of what a query says of
 // the size or the device, nothing is known, and nothing matches.
 func MediaMatches(q string) bool {
+	return MediaMatchesEnv(q, MediaEnv{})
+}
+
+// MediaMatchesEnv reports whether media query list q matches env.
+func MediaMatchesEnv(q string, env MediaEnv) bool {
 	if strings.TrimSpace(q) == "" {
 		return true
 	}
+	test := func(s string) tri { return mediaTestEnv(s, env) }
 	for _, one := range splitTopLevelComma(q) {
 		one = strings.TrimSpace(strings.ToLower(one))
 		if rest, ok := strings.CutPrefix(one, "only "); ok {
@@ -541,7 +547,7 @@ func MediaMatches(q string) bool {
 		if rest, ok := strings.CutPrefix(one, "not "); ok && !strings.HasPrefix(strings.TrimSpace(rest), "(") {
 			one, neg = rest, true
 		}
-		v := condition(one, mediaTest, 0)
+		v := condition(one, test, 0)
 		if neg {
 			v = triTrue - v
 		}
@@ -552,7 +558,7 @@ func MediaMatches(q string) bool {
 	return false
 }
 
-func mediaTest(s string) tri {
+func mediaTestEnv(s string, env MediaEnv) tri {
 	is := func(b bool) tri {
 		if b {
 			return triTrue
@@ -565,9 +571,17 @@ func mediaTest(s string) tri {
 	feat, val, hasVal := strings.Cut(strings.Trim(s, "()"), ":")
 	feat, val = strings.TrimSpace(feat), strings.TrimSpace(val)
 	switch feat {
-	case "prefers-reduced-motion", "prefers-contrast", "prefers-reduced-transparency", "prefers-reduced-data":
+	case "prefers-reduced-motion":
+		if env.ReducedMotion {
+			return is(!hasVal || val == "reduce")
+		}
+		return is(hasVal && val == "no-preference")
+	case "prefers-contrast", "prefers-reduced-transparency", "prefers-reduced-data":
 		return is(hasVal && val == "no-preference")
 	case "prefers-color-scheme":
+		if env.DarkColorScheme {
+			return is(!hasVal || val == "dark")
+		}
 		return is(!hasVal || val == "light")
 	case "scripting", "forced-colors", "inverted-colors", "hover", "any-hover", "pointer", "any-pointer":
 		return is(hasVal && val == "none")

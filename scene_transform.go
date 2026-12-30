@@ -39,18 +39,33 @@ func parseTransformCSSRef(v string, refW, refH float64) (rasterx.Matrix2D, error
 		if openIdx < 0 {
 			return m, errParamMismatch
 		}
-		closeIdx := strings.IndexByte(v[openIdx+1:], ')')
+		closeIdx := -1
+		depth := 1
+		for i := openIdx + 1; i < len(v); i++ {
+			switch v[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					closeIdx = i
+				}
+			}
+			if closeIdx >= 0 {
+				break
+			}
+		}
 		if closeIdx < 0 {
 			return m, errParamMismatch
 		}
 		fnName := strings.ToLower(strings.TrimSpace(v[:openIdx]))
 		fnName = strings.TrimSpace(strings.TrimLeft(fnName, ","))
-		argsStr := strings.TrimSpace(v[openIdx+1 : openIdx+1+closeIdx])
-		v = strings.TrimSpace(v[openIdx+1+closeIdx+1:])
+		argsStr := strings.TrimSpace(v[openIdx+1 : closeIdx])
+		v = strings.TrimSpace(v[closeIdx+1:])
 		if argsStr == "" {
 			return m, errParamMismatch
 		}
-		args := splitOnCommaOrSpace(argsStr)
+		args := splitTopLevel(argsStr)
 		switch fnName {
 		case "translate":
 			if len(args) != 1 && len(args) != 2 {
@@ -244,6 +259,13 @@ func parseLengthRef(s string, refSize float64) (float64, error) {
 
 func parseScaleArg(s string) (float64, error) {
 	s = strings.TrimSpace(s)
+	if strings.HasSuffix(s, ")") {
+		v, err := svganim.ParseValue(svganim.PropOpacity, s, svganim.SyntaxCSS)
+		if err != nil || v.Kind != svganim.ValNumber || math.IsNaN(v.Num) || math.IsInf(v.Num, 0) {
+			return 0, errParamMismatch
+		}
+		return v.Num, nil
+	}
 	if before, ok := strings.CutSuffix(s, "%"); ok {
 		f, err := strconv.ParseFloat(strings.TrimSpace(before), 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
@@ -260,6 +282,13 @@ func parseScaleArg(s string) (float64, error) {
 
 func parseAngleRad(s string) (float64, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
+	if strings.HasSuffix(s, ")") {
+		v, err := svganim.ParseValue(svganim.PropOrient, s, svganim.SyntaxCSS)
+		if err != nil || v.Kind != svganim.ValAngle {
+			return 0, errParamMismatch
+		}
+		return v.AngleRad(), nil
+	}
 	switch {
 	case strings.HasSuffix(s, "deg"):
 		v, err := strconv.ParseFloat(strings.TrimSpace(s[:len(s)-3]), 64)
@@ -278,8 +307,41 @@ func parseAngleRad(s string) (float64, error) {
 	}
 }
 
+func splitTopLevelSpace(s string) []string {
+	if !strings.ContainsRune(s, '(') {
+		return strings.Fields(s)
+	}
+	var out []string
+	depth := 0
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		sep := i == len(s)
+		if !sep {
+			switch s[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth > 0 {
+					depth--
+				}
+			case ' ', '\t', '\n', '\r', '\f':
+				sep = depth == 0
+			}
+		}
+		if !sep {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			out = append(out, s[start:i])
+			start = -1
+		}
+	}
+	return out
+}
+
 func parseTransformOrigin(raw string) ([2]svganim.OriginAxis, bool) {
-	fields := strings.Fields(strings.ToLower(raw))
+	fields := splitTopLevelSpace(strings.ToLower(raw))
 	if len(fields) == 0 {
 		return [2]svganim.OriginAxis{}, false
 	}
