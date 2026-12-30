@@ -4,6 +4,7 @@
 package svgx
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/rasterx"
@@ -66,10 +67,8 @@ func (s *basicShape) build(dst *rasterx.Path, box svganim.Rect, em float64) (eve
 			}
 			v = append(v, l)
 		}
-		for _, n := range want {
-			if len(v) == n {
-				return v, true
-			}
+		if slices.Contains(want, len(v)) {
+			return v, true
 		}
 		return nil, false
 	}

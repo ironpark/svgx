@@ -5,6 +5,7 @@ package svgx
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -191,8 +192,8 @@ func (l *textLayout) walk(id svganim.ElemID, ts textStyle, onPath int, override 
 func (l *textLayout) add(s string, node, onPath int) {
 	ts := &l.nodes[node].ts
 	wordStart := true
-	for i := len(l.chars) - 1; i >= 0; i-- {
-		if r := l.chars[i].r; r != 0 {
+	for _, v := range slices.Backward(l.chars) {
+		if r := v.r; r != 0 {
 			wordStart = r == ' '
 			break
 		}

@@ -4,6 +4,7 @@
 package svganim
 
 import (
+	"maps"
 	"slices"
 	"strings"
 )
@@ -80,12 +81,8 @@ func resolveVarWithOverridesImpl(s *Stylesheet, e ElemID, val string, overrides,
 	} else {
 		merged = make(map[string]string, len(base)+len(overrides))
 	}
-	for k, v := range base {
-		merged[k] = v
-	}
-	for k, v := range overrides {
-		merged[k] = v
-	}
+	maps.Copy(merged, base)
+	maps.Copy(merged, overrides)
 	var st varResolveState
 	return resolveVarDepth(val, merged, nil, 0, &st)
 }
@@ -151,9 +148,7 @@ func buildCustomProps(sheet *Stylesheet, ss *stylesheetImpl, sv SceneView) {
 			}
 			if own == nil {
 				own = make(map[string]string, len(parentVars)+2)
-				for k, v := range parentVars {
-					own[k] = v
-				}
+				maps.Copy(own, parentVars)
 			}
 			own[d.Name] = d.Value
 		}

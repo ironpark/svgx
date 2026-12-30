@@ -319,8 +319,8 @@ func composeMotion(t *testing.T, m *Motion, base Matrix, opts *DrawOptions, size
 			chain = append(chain, states[p].Transform)
 			alpha *= states[p].Opacity
 		}
-		for k := len(chain) - 1; k >= 0; k-- {
-			mat = mulMatrix(mat, chain[k])
+		for _, c := range slices.Backward(chain) {
+			mat = mulMatrix(mat, c)
 		}
 		layer := image.NewRGBA(out.Bounds())
 		drawAt := &DrawOptions{Time: m.From()}

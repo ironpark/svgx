@@ -129,8 +129,8 @@ func parsePatternAttrs(attrs []xml.Attr) parsedPattern {
 
 func parsePatternCoord(s string) (val float64, pct bool, ok bool) {
 	s = strings.TrimSpace(s)
-	if strings.HasSuffix(s, "%") {
-		f, err := parseFloat(strings.TrimSuffix(s, "%"), 64)
+	if before, ok0 := strings.CutSuffix(s, "%"); ok0 {
+		f, err := parseFloat(before, 64)
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return 0, false, false
 		}

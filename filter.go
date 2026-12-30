@@ -6,6 +6,7 @@ package svgx
 import (
 	"image/color"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/ironpark/svgx/internal/fx"
@@ -200,8 +201,8 @@ func (sc *scene) parseFilter(eid svganim.ElemID) *filterSpec {
 		w: maskLength{val: 120, isPct: true}, h: maskLength{val: 120, isPct: true},
 		vw: sc.lens[eid].vw, vh: sc.lens[eid].vh,
 	}
-	for i := len(chain) - 1; i >= 0; i-- {
-		e := &sc.elems[chain[i]]
+	for _, c := range slices.Backward(chain) {
+		e := &sc.elems[c]
 		for _, a := range e.attrs {
 			switch a.Name.Local {
 			case "filterUnits":
@@ -210,7 +211,7 @@ func (sc *scene) parseFilter(eid svganim.ElemID) *filterSpec {
 				f.primUnits = parseUnits(a.Value, f.primUnits)
 			}
 		}
-		setBox(sc.elems[chain[i]].attrsBox(), &f.x, &f.y, &f.w, &f.h)
+		setBox(sc.elems[c].attrsBox(), &f.x, &f.y, &f.w, &f.h)
 		var prims []filterPrim
 		for _, cid := range e.children {
 			if op, ok := strings.CutPrefix(sc.elems[cid].tag, "fe"); ok && len(prims) < maxFilterPrims {

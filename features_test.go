@@ -111,7 +111,7 @@ func TestCSSCustomPropsPatternAndAnimatedText(t *testing.T) {
 	countColor := func(img *image.RGBA, y0, y1 int, pred func(color.RGBA) bool) int {
 		n := 0
 		for y := y0; y < y1; y++ {
-			for x := 0; x < 320; x++ {
+			for x := range 320 {
 				if pred(img.RGBAAt(x, y)) {
 					n++
 				}

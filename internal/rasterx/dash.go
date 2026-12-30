@@ -154,10 +154,7 @@ func (r *Dasher) ShareDrawBudget(parent *Dasher) {
 func (r *Dasher) SetBounds(width, height int) {
 	r.Stroker.SetBounds(width, height)
 	area := int64(max(width, 0)) * int64(max(height, 0))
-	budget := max(area*dashBudgetPerPixel, minDashBudget)
-	if budget > math.MaxInt32 {
-		budget = math.MaxInt32
-	}
+	budget := min(max(area*dashBudgetPerPixel, minDashBudget), math.MaxInt32)
 	r.dashBudget = int(budget)
 	if r.drawState == nil {
 		r.ownDrawState.budget = r.dashBudget
